@@ -108,7 +108,7 @@ export function publicLook(look) {
   if (!look) return null;
   if (look.failed) return { failed: true };
   if (look.withheld) return { withheld: true };
-  return { see: look.see, answers: look.answers, verdict: look.verdict };
+  return { see: look.see, answers: look.answers, verdict: look.verdict, ...(look.moves ? { moves: look.moves } : {}) };
 }
 
 /** Letters from before moderation existed count as allowed. */
@@ -1197,7 +1197,13 @@ export class Life extends EventEmitter {
         // writing back to its reply: what was said before, oldest first
         thread: l.inReplyTo ? this.conversation(l) : undefined,
         errand: l.errand ? { text: l.errand.text, look: looks.get(l.id) } : undefined,
-        photo: !l.errand && l.photo ? { look: looks.get(l.id), moving: l.moving ? { seconds: Math.round(l.moving.ms / 100) / 10, frames: l.moving.frames } : undefined } : undefined,
+        photo:
+          !l.errand && l.photo
+            ? {
+                look: looks.get(l.id),
+                moving: l.moving ? { seconds: Math.round(l.moving.ms / 100) / 10, frames: l.moving.frames, loop: l.moving.loop, motion: looks.get(l.id)?.motion ?? l.moving.motion } : undefined,
+              }
+            : undefined,
       })),
       errands: { canPost: this.cfg.errands.enabled && openErrands(s.errands).length < MAX_OPEN_ERRANDS },
       questions: s.questions
@@ -1237,7 +1243,13 @@ export class Life extends EventEmitter {
     this.recall ??= new Recall(this, this.meaning).build();
     const place = s.about && s.about.at !== 'card' ? s.world.things.find((t) => t.id === s.about.at) : null;
     const avoid = [...SHELVES.flatMap((k) => s.memory.shelves[k].map((m) => m.text)), ...this.cycles.slice(-6).map((c) => c.diary).filter(Boolean)];
-    return { letters: chosen, place, cycle: n, avoid, seen: s.recalled || {}, dwell: this.dwelling() };
+    // a letter's picture calls things up too: what it saw in it, along with the words (when it looked this cycle)
+    const looks = this.lookingAt || new Map();
+    const letters = chosen.map((l) => {
+      const lk = looks.get(l.id);
+      return lk?.see && !lk.failed && !lk.withheld ? { ...l, seen: lk.see } : l;
+    });
+    return { letters, place, cycle: n, avoid, seen: s.recalled || {}, dwell: this.dwelling() };
   }
 
   /** The words its recent thoughts are full of: in at least half of its last dozen. */
@@ -1284,7 +1296,9 @@ export class Life extends EventEmitter {
       this.setPhase('looking', l.errand ? `at what ${l.from} brought back` : l.moving ? `at the GIF ${l.from} sent` : `at the photo ${l.from} sent`);
       looks.set(l.id, await this.look(l, system));
     }
+    this.lookingAt = looks;
     const recallArgs = await this.prepareRecall(n, chosen);
+    this.lookingAt = null;
     const ctx = this.context(senses, n, chosen, unread.length - chosen.length, looks, recallArgs);
 
     this.live.reading = chosen.map((l) => ({ id: l.id, from: l.from }));
@@ -1386,10 +1400,12 @@ export class Life extends EventEmitter {
       p.name = l.from;
       if (!p.names.includes(l.from)) p.names.push(l.from);
       if (!l.errand && l.photo) {
-        l.look = looks.get(l.id) || { failed: true, why: 'it did not look' };
+        const { motion, ...look } = looks.get(l.id) || { failed: true, why: 'it did not look' };
+        l.look = look;
+        if (l.moving && motion) l.moving.motion = motion;
         l.seenCycle = n;
         if (!l.look.failed) this.milestone('first-sight', `It saw something for the first time: a photo ${l.from} sent with a letter.`);
-        if (!l.look.failed && l.moving && l.moving.frames > 1) this.milestone('first-moving', `It saw something move for the first time: a GIF ${l.from} sent with a letter.`);
+        if (!l.look.failed && l.moving && !mind.stillGif(l.moving)) this.milestone('first-moving', `It saw something move for the first time: a GIF ${l.from} sent with a letter.`);
       }
       if (l.errand) {
         const look = looks.get(l.id) || { failed: true, why: 'it did not look' };
@@ -1593,11 +1609,13 @@ export class Life extends EventEmitter {
       try {
         const s = sheet(photo);
         image = { type: 'image/png', data: s.png.toString('base64') };
-        moving = { shown: s.shown, frames: s.frames, seconds: Math.round(s.ms / 100) / 10 };
+        moving = { shown: s.shown, frames: s.frames, seconds: Math.round(s.ms / 100) / 10, loop: letter.moving?.loop, motion: s.motion };
       } catch {
         return { failed: true, why: 'the GIF could not be read' };
       }
     }
+    // (what was measured of how a GIF moves goes back with the look, whatever its eyes made of it)
+    const withMotion = (look) => (moving ? { ...look, motion: moving.motion } : look);
     try {
       const raw = await this.brain.complete({
         kind: 'look',
@@ -1606,15 +1624,16 @@ export class Life extends EventEmitter {
         image,
         maxTokens: 500,
         temperature: 0.5,
-        schema: errand ? mind.LOOK_SCHEMA : mind.LETTER_LOOK_SCHEMA,
+        schema: errand ? mind.LOOK_SCHEMA : moving && !mind.stillGif(moving) ? mind.GIF_LOOK_SCHEMA : mind.LETTER_LOOK_SCHEMA,
       });
-      const { answers, ...seen } = mind.readLook(raw.text);
-      const look = errand ? { ...seen, answers } : seen; // a photo sent with a letter answers nothing it asked for
-      if (!look.see) return { failed: true, why: 'it could not make anything of it' };
-      const verdict = await this.screen('look', `${look.see}\n${look.verdict}`);
-      return verdict.status === 'allowed' ? look : { ...look, withheld: true, reason: verdict.reason };
+      const { answers, moves, ...seen } = mind.readLook(raw.text);
+      // a photo sent with a letter answers nothing it asked for; only a GIF that moves says how
+      const look = { ...seen, ...(errand ? { answers } : {}), ...(moving && moves && !mind.stillGif(moving) ? { moves } : {}) };
+      if (!look.see) return withMotion({ failed: true, why: 'it could not make anything of it' });
+      const verdict = await this.screen('look', [look.see, look.moves, look.verdict].filter(Boolean).join('\n'));
+      return withMotion(verdict.status === 'allowed' ? look : { ...look, withheld: true, reason: verdict.reason });
     } catch (err) {
-      return { failed: true, why: String(err.message).slice(0, 200) };
+      return withMotion({ failed: true, why: String(err.message).slice(0, 200) });
     }
   }
 
@@ -2450,7 +2469,8 @@ export class Life extends EventEmitter {
       }
       l = this.letters.find((x) => x.id === l.inReplyTo);
       if (!l?.reply?.text || l.reply.withheld) break;
-      turns.unshift({ id: l.id, them: mind.clip(l.text, 400), you: mind.clip(l.reply.text, 400) });
+      const saw = mind.sightOf(l);
+      turns.unshift({ id: l.id, them: mind.clip(l.text, 400), you: mind.clip(l.reply.text, 400), ...(saw ? { saw: { see: mind.clip(saw.see, 300), gif: Boolean(l.moving) } } : {}) });
     }
     return turns;
   }

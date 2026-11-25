@@ -750,6 +750,7 @@ function lookBlock(look, { asked = true } = {}) {
     h('span', { class: 'label' }, !asked ? 'It looked' : look.answers ? 'It looked: this is what it asked for' : 'It looked: not quite what it asked for'),
     h('p', { class: 'voice' }, look.verdict),
     look.see ? h('p', { class: 'meta', style: 'margin:6px 0 0' }, `What it saw: ${look.see}`) : null,
+    look.moves ? h('p', { class: 'meta', style: 'margin:4px 0 0' }, `How it moved: ${look.moves}`) : null,
   );
 }
 

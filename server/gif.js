@@ -256,11 +256,21 @@ function rowOrder(h, interlaced) {
  */
 export function render(gif, wanted) {
   const want = new Set(wanted);
-  const last = Math.max(...want);
+  const shown = new Map();
+  play(gif, Math.max(...want), (k, canvas) => {
+    if (want.has(k)) shown.set(k, canvas.slice());
+  });
+  return wanted.map((k) => shown.get(k));
+}
+
+/**
+ * It played through as a browser plays it, up to frame `last`: `visit(k, canvas)` is called with the whole picture
+ * (RGBA) as it stands once each frame is drawn, before that frame is cleared or put back.
+ */
+function play(gif, last, visit) {
   const W = gif.width;
   const H = gif.height;
   const canvas = new Uint8Array(W * H * 4);
-  const shown = new Map();
   for (let k = 0; k <= last && k < gif.frames.length; k++) {
     const f = gif.frames[k];
     const saved = f.disposal === 3 ? canvas.slice() : null;
@@ -282,13 +292,197 @@ export function render(gif, wanted) {
         canvas[o + 3] = 255;
       }
     }
-    if (want.has(k)) shown.set(k, canvas.slice());
+    visit(k, canvas);
     if (f.disposal === 2) {
       // cleared to nothing (browsers clear to transparent, not to the background colour)
       for (let r = f.y; r < Math.min(H, f.y + f.h); r++) canvas.fill(0, (r * W + f.x) * 4, (r * W + Math.min(W, f.x + f.w)) * 4);
     } else if (saved) canvas.set(saved);
   }
-  return wanted.map((k) => shown.get(k));
+}
+
+// ---------- how it moves ----------
+
+const GRID = 24; // each frame, to compare, as a grid at least this many cells across (more on a large GIF: see grid())
+const GROUND = 236; // the pale ground its see-through parts are seen on
+const MOVE = 0.05; // a cell that changes by more than this (0..1) has really changed, not just flickered with noise
+const SAMPLES = 80e6; // at most this many pixels are read to make every frame's grid (a long GIF is read more sparsely)
+
+/**
+ * Each frame as a small grid of colours (at most GRID × GRID cells, each the average of the pixels it covers, on the
+ * pale ground where it is see-through): enough to tell frames apart and see where they change, cheaply. A GIF with
+ * many frames on a large screen has its pixels sampled, a few apart, so the work stays bounded.
+ */
+export function signatures(gif) {
+  const W = gif.width;
+  const H = gif.height;
+  // cells of about ten pixels (so a blink or a cursor fills enough of one to count), between 24 and 64 across
+  const across = Math.min(64, Math.max(GRID, Math.ceil(Math.max(W, H) / 10)));
+  const gx = Math.min(across, W);
+  const gy = Math.min(across, H);
+  const stride = Math.max(1, Math.ceil(Math.sqrt((gif.frames.length * W * H) / SAMPLES)));
+  const cols = Array.from({ length: W }, (_, x) => Math.min(gx - 1, Math.floor((x * gx) / W)));
+  const out = [];
+  play(gif, gif.frames.length - 1, (k, canvas) => {
+    const sum = new Float64Array(gx * gy * 3);
+    const count = new Float64Array(gx * gy);
+    for (let y = 0; y < H; y += stride) {
+      const row = Math.min(gy - 1, Math.floor((y * gy) / H)) * gx;
+      for (let x = 0; x < W; x += stride) {
+        const o = (y * W + x) * 4;
+        const a = canvas[o + 3] / 255;
+        const c = row + cols[x];
+        sum[c * 3] += canvas[o] * a + GROUND * (1 - a);
+        sum[c * 3 + 1] += canvas[o + 1] * a + GROUND * (1 - a);
+        sum[c * 3 + 2] += canvas[o + 2] * a + GROUND * (1 - a);
+        count[c]++;
+      }
+    }
+    const cells = new Float32Array(gx * gy * 3);
+    for (let c = 0; c < gx * gy; c++) for (let j = 0; j < 3; j++) cells[c * 3 + j] = count[c] ? sum[c * 3 + j] / count[c] / 255 : GROUND / 255;
+    out.push({ gx, gy, cells });
+  });
+  return out;
+}
+
+/** How much each cell changed between two frames (0..1 each). */
+const changed = (a, b) => {
+  const out = new Float32Array(a.gx * a.gy);
+  for (let c = 0; c < out.length; c++) out[c] = (Math.abs(a.cells[c * 3] - b.cells[c * 3]) + Math.abs(a.cells[c * 3 + 1] - b.cells[c * 3 + 1]) + Math.abs(a.cells[c * 3 + 2] - b.cells[c * 3 + 2])) / 3;
+  return out;
+};
+
+/**
+ * How different two frames look, 0 (the same) to 1: by the part that changed most, so a small thing moving (a blink,
+ * a cursor, a ball crossing a wide picture) counts as fully as the whole picture changing.
+ */
+const differ = (a, b) => {
+  let most = 0;
+  for (const d of changed(a, b)) if (d > most) most = d;
+  return most;
+};
+
+const median = (xs) => {
+  const s = [...xs].sort((a, b) => a - b);
+  return s.length ? s[Math.floor(s.length / 2)] : 0;
+};
+
+/**
+ * Which way something goes, from the steps of where the change is: one way, give or take a single jump back (a walk
+ * starting over). Null when it goes both ways (a bounce, a sway) or hardly anywhere.
+ */
+function oneWay(deltas) {
+  const ways = deltas.filter((d) => Math.abs(d) > 0.01);
+  const fwd = ways.filter((d) => d > 0);
+  const back = ways.filter((d) => d < 0);
+  const [agree, against] = fwd.length >= back.length ? [fwd, back] : [back, fwd];
+  if (agree.length < 2 || against.length > 1) return 0;
+  const went = agree.reduce((a, b) => a + b, 0);
+  return Math.abs(went) >= 0.15 ? went : 0;
+}
+
+/**
+ * What can be measured of how it moves, from its frames alone: whether it moves at all; how often the very same
+ * movement comes round again (`repeatMs`, and `period` in frames); which way what changes goes (`direction`); how
+ * much of the picture changes over it (`part`: small, some or most); whether it holds still now and then (`pauses`);
+ * and whether it loops (`loop`: null plays once, 0 forever, n so many more times).
+ */
+export function motion(gif, sigs = signatures(gif)) {
+  const n = sigs.length;
+  const base = { frames: gif.frames.length, ms: gif.ms, loop: gif.loop ?? null };
+  if (n < 2) return { ...base, still: true };
+  const { gx, gy } = sigs[0];
+  // each cell: the most it changed in one step, and the most it ever stood apart from the first frame (a slow fade)
+  const most = new Float32Array(gx * gy);
+  const steps = [];
+  for (let k = 1; k < n; k++) {
+    const d = changed(sigs[k - 1], sigs[k]);
+    const e = changed(sigs[0], sigs[k]);
+    for (let c = 0; c < d.length; c++) most[c] = Math.max(most[c], d[c], e[c]);
+    steps.push(d);
+  }
+  if (Math.max(...most) <= MOVE) return { ...base, still: true };
+
+  // the same movement again: the smallest lag at which every frame comes back to just what it was (seen twice)
+  let period = null;
+  for (let L = 2; L <= Math.floor(n / 2) && !period; L++) {
+    let same = true;
+    for (let k = 0; k + L < n && same; k++) same = differ(sigs[k], sigs[k + L]) <= MOVE;
+    if (!same) continue;
+    // ...and within one turn it really changes (else it is only moving too slowly to tell frames L apart)
+    let turns = false;
+    for (let k = 0; k < L && !turns; k++) for (let j = k + 1; j < L && !turns; j++) turns = differ(sigs[k], sigs[j]) > MOVE;
+    if (turns) period = L;
+  }
+  const starts = [];
+  let t = 0;
+  for (const f of gif.frames) {
+    starts.push(t);
+    t += frameMs(f);
+  }
+  let repeatMs = null;
+  if (period) {
+    let sum = 0;
+    for (let k = 0; k + period < n; k++) sum += starts[k + period] - starts[k];
+    repeatMs = Math.round(sum / (n - period));
+  }
+
+  // where the change is, step by step (only what really changed), and which way that goes over one turn, or all of it
+  const where = steps.map((d) => {
+    let total = 0;
+    let cx = 0;
+    let cy = 0;
+    for (let c = 0; c < d.length; c++) {
+      if (d[c] <= MOVE) continue;
+      total += d[c];
+      cx += d[c] * ((c % gx) + 0.5);
+      cy += d[c] * (Math.floor(c / gx) + 0.5);
+    }
+    return total ? [cx / total / gx, cy / total / gy] : null;
+  });
+  const span = where.slice(0, period || where.length).filter(Boolean); // (steps where nothing changed are passed over)
+  const dx = [];
+  const dy = [];
+  for (let k = 1; k < span.length; k++) {
+    dx.push(span[k][0] - span[k - 1][0]);
+    dy.push(span[k][1] - span[k - 1][1]);
+  }
+  const wx = oneWay(dx);
+  const wy = oneWay(dy);
+  let direction = null;
+  if (wx && Math.abs(wx) >= 1.5 * Math.abs(wy)) direction = wx > 0 ? 'left to right' : 'right to left';
+  else if (wy && Math.abs(wy) >= 1.5 * Math.abs(wx)) direction = wy > 0 ? 'downward' : 'upward';
+
+  // how much of the picture changes, over the whole of it
+  let lit = 0;
+  for (const m of most) if (m > 0.08) lit++;
+  const share = lit / most.length;
+  const part = share < 0.15 ? 'small' : share < 0.5 ? 'some' : 'most';
+  const delays = gif.frames.map(frameMs);
+  const pauses = delays.some((d) => d >= 300 && d >= 3 * median(delays));
+  return { ...base, still: false, repeatMs, period, direction, part, pauses };
+}
+
+/**
+ * Which frames tell how it moves: up to `n`, each as unlike the ones already chosen as it can be, and among frames
+ * about as unlike, the one furthest in time from those chosen (so a thing crossing the picture is shown across all of
+ * its way, not only its start). From within one turn of its movement when it has one (so a quick repeating movement
+ * is not sampled at the same point each time), in the order they happen. A frame that looks the same as one already
+ * chosen is not shown twice.
+ */
+export function telling(sigs, n = 4, period = null) {
+  const pool = Array.from({ length: period ? Math.min(period, sigs.length) : sigs.length }, (_, k) => k);
+  const chosen = [pool[0]];
+  while (chosen.length < n) {
+    const left = pool
+      .filter((k) => !chosen.includes(k))
+      .map((k) => ({ k, near: Math.min(...chosen.map((c) => differ(sigs[k], sigs[c]))), gap: Math.min(...chosen.map((c) => Math.abs(k - c))) }));
+    if (!left.length) break;
+    const best = Math.max(...left.map((x) => x.near));
+    if (best <= MOVE) break;
+    const pick = left.filter((x) => x.near >= best * 0.9).sort((a, b) => b.gap - a.gap || a.k - b.k)[0];
+    chosen.push(pick.k);
+  }
+  return chosen.sort((a, b) => a - b);
 }
 
 /**
@@ -348,11 +542,17 @@ export function png(w, h, pixels, alpha = false) {
 
 /**
  * Its moments side by side on one sheet, for its eyes: in reading order (left to right, then the next row), each scaled
- * to fit `cell` pixels, on a pale ground where the GIF is see-through. Returns the PNG and how many moments it holds.
+ * to fit `cell` pixels, on a pale ground where the GIF is see-through. The moments are the frames that tell how it
+ * moves (see telling()); one, when it does not move. Returns the PNG, how many moments it holds and which frames, and
+ * what was measured of how it moves (see motion()).
  */
 export function sheet(buf, { n = 4, cell = 360, limits = LIMITS } = {}) {
   const gif = parseGif(buf, limits);
-  const picked = moments(gif, n);
+  const sigs = signatures(gif);
+  const moves = motion(gif, sigs);
+  // (were one turn of it somehow to show nothing changing, the whole of it is looked through instead)
+  let picked = moves.still ? [0] : telling(sigs, n, moves.period);
+  if (!moves.still && picked.length < 2) picked = telling(sigs, n);
   const frames = render(gif, picked);
   const scale = Math.min(cell / Math.max(gif.width, gif.height), 4);
   const cw = Math.max(1, Math.round(gif.width * scale));
@@ -393,7 +593,7 @@ export function sheet(buf, { n = 4, cell = 360, limits = LIMITS } = {}) {
       }
     }
   });
-  return { png: png(W, H, out), shown: frames.length, frames: gif.frames.length, ms: gif.ms };
+  return { png: png(W, H, out), shown: frames.length, picked, frames: gif.frames.length, ms: gif.ms, motion: moves };
 }
 
 /** Its first moment, as a PNG (see-through where it is), for pages where nothing should move. */
@@ -525,7 +725,7 @@ export async function takeGif(sent, { maxMb, giphy = false, fetch: get } = {}) {
       via = { name: 'GIPHY', url: giphyPage(id) };
     }
     const clean = cleanGif(raw);
-    return { gif: { data: clean.data, still: still(clean.data), moving: { frames: clean.frames, ms: clean.ms, width: clean.width, height: clean.height, ...(via ? { via } : {}) } } };
+    return { gif: { data: clean.data, still: still(clean.data), moving: { frames: clean.frames, ms: clean.ms, width: clean.width, height: clean.height, loop: clean.loop ?? null, ...(via ? { via } : {}) } } };
   } catch (err) {
     return { error: err.status ? err.message : "That GIF couldn't be read.", status: err.status || 400 };
   }

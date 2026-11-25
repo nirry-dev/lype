@@ -10,6 +10,7 @@
 // The present calls things up by the words they share, and (when a model for meaning is running: meaning.js) by what
 // they are about: a letter about the air tasting of dust can call up an old letter about rain on the roof.
 import { THEME, kin, words } from './memory.js';
+import { sightOf } from './mind.js';
 
 const MAX = 3; // things recalled in a cycle
 const RECENT = 8; // its last cycles are not recalled: it has them already
@@ -47,7 +48,10 @@ export class Recall {
 
   add(item) {
     if (!item.text || this.ids.has(item.id)) return;
-    item.words = words(item.text);
+    item.words = words(item.match ?? item.text);
+    item.ownWords = item.own != null ? words(item.own) : item.words; // what its dwelling is judged by
+    delete item.match;
+    delete item.own;
     if (!item.words.size) return;
     this.ids.add(item.id);
     for (const w of item.words) this.df.set(w, (this.df.get(w) ?? 0) + 1);
@@ -59,8 +63,13 @@ export class Recall {
     const at = c.startedAt;
     const n = c.n;
     for (const l of c.letters || []) {
-      this.add({ id: `c${n}:letter:${l.id}`, kind: 'letter', cycle: n, at, letter: l.id, from: l.from, text: `${l.from} wrote to you: "${quote(l.text, 260)}"` });
-      if (l.reply) this.add({ id: `c${n}:reply:${l.id}`, kind: 'reply', cycle: n, at, from: l.from, text: `You wrote back to ${l.from}: "${quote(l.reply, 200)}"` });
+      // with what it saw in the picture that came with it, if any (so a sight can be called up, and call others up)
+      const lk = sightOf(l);
+      const saw = lk ? ` With it came ${l.errand ? 'a photo you had asked for' : l.moving ? 'a GIF' : 'a photo'}; you saw: "${quote(lk.see, 220)}"` : '';
+      const said = `${l.from} wrote to you: "${quote(l.text, 260)}"`;
+      // (matched on the letter and what it saw, not the words that frame them; what it dwells on judged by the letter alone)
+      this.add({ id: `c${n}:letter:${l.id}`, kind: 'letter', cycle: n, at, letter: l.id, from: l.from, text: `${said}${saw}`, ...(lk ? { match: `${said} ${lk.see}`, own: said } : {}) });
+      if (l.reply && !l.replyWithheld) this.add({ id: `c${n}:reply:${l.id}`, kind: 'reply', cycle: n, at, from: l.from, text: `You wrote back to ${l.from}: "${quote(l.reply, 200)}"` });
     }
     if (c.diary) this.add({ id: `c${n}:diary`, kind: 'diary', cycle: n, at, text: `Your diary: "${quote(c.diary, 200)}"` });
     if (c.monologue) this.add({ id: `c${n}:thought`, kind: 'thought', cycle: n, at, text: `You thought: "${quote(c.monologue, 260)}"` });
@@ -83,7 +92,7 @@ export class Recall {
 
   /** What the present is, said for the model of meaning: each letter (with who wrote it), and the thing it is by. */
   queries({ letters = [], place = null }) {
-    return [...letters.map((l) => `${l.from}: ${l.text}`), ...(place ? [`${place.name}: ${place.plaque || ''}`] : [])];
+    return [...letters.map((l) => `${l.from}: ${l.text}`), ...letters.filter((l) => l.seen).map((l) => l.seen), ...(place ? [`${place.name}: ${place.plaque || ''}`] : [])];
   }
 
   /** Read what the model of meaning needs for a cue (everything new since last time). Never throws. */
@@ -123,6 +132,7 @@ export class Recall {
     for (const l of letters) {
       add(l.from, 3);
       add(l.text, 1);
+      if (l.seen) add(l.seen, 1); // what it is looking at
     }
     if (place) {
       add(place.name, 2);
@@ -135,12 +145,12 @@ export class Recall {
     const scored = [];
     for (const it of this.items) {
       if (it.cycle > cycle - RECENT || reading.has(it.letter)) continue;
-      if (dwell.size && [...it.words].filter((w) => dwell.has(w)).length >= 2) continue;
+      if (dwell.size && [...it.ownWords].filter((w) => dwell.has(w)).length >= 2) continue;
       const last = seen[it.id];
       if (last && cycle - last.cycle < REST) continue;
       let s = 0;
       for (const w of it.words) if (want.has(w)) s += want.get(w) * Math.log(1 + N / this.df.get(w));
-      s = Math.max(s / Math.sqrt(it.words.size), meant.get(it.id) ?? 0);
+      s = Math.max(s / Math.sqrt(it.ownWords.size || it.words.size), meant.get(it.id) ?? 0);
       if (!s) continue;
       s = (s * (KIND_WEIGHT[it.kind] ?? 1)) / (1 + (last?.count ?? 0));
       if (s >= MIN) scored.push({ it, s });

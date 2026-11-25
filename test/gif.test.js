@@ -9,8 +9,10 @@ import { inflateSync } from 'node:zlib';
 import { after, test } from 'node:test';
 import { createBrain } from '../server/brain.js';
 import { loadConfig } from '../server/config.js';
-import { cleanGif, fetchGiphy, giphyId, lzw, moments, parseGif, render, sheet, still, takeGif } from '../server/gif.js';
+import { cleanGif, fetchGiphy, giphyId, lzw, moments, motion, parseGif, render, sheet, signatures, still, takeGif, telling } from '../server/gif.js';
 import { Life, publicCycle } from '../server/life.js';
+import * as mind from '../server/mind.js';
+import { Recall } from '../server/recall.js';
 import { createStore } from '../server/store.js';
 import * as views from '../server/views.js';
 
@@ -258,6 +260,121 @@ test('it is shown moments spread over one playing, in order, and a single frame 
   assert.deepEqual(moments(one, 4), [0]);
 });
 
+/** A dot walking across a strip in `phases` steps, then back to the start, `rounds` times (frames of `delay`). */
+function walking({ phases = 4, rounds = 2, delay = 25, w = 16, h = 4, reverse = false } = {}) {
+  const frames = [];
+  const step = Math.floor(w / phases);
+  for (let r = 0; r < rounds; r++)
+    for (let j = 0; j < phases; j++) {
+      const k = reverse ? phases - 1 - j : j;
+      const idx = [];
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) idx.push(x >= k * step && x < (k + 1) * step ? 1 : 0);
+      frames.push({ idx, delay });
+    }
+  return makeGif({ w, h, palette: [[245, 240, 225], RED], frames });
+}
+
+test('a quick repeating movement is not sampled at the same point every time: the moments show it moving', () => {
+  // 8 frames of 250 ms, the same 4-step walk twice: evenly spaced moments all land on the same two steps
+  const gif = parseGif(walking());
+  const sigs = signatures(gif);
+  const even = moments(gif, 4);
+  assert.equal(new Set(even.map((k) => k % 4)).size, 2, 'evenly spaced in time, half the walk is never seen');
+  const m = motion(gif, sigs);
+  assert.equal(m.still, false);
+  assert.equal(m.period, 4);
+  assert.equal(m.repeatMs, 1000, 'the walk comes round every second');
+  assert.equal(m.direction, 'left to right');
+  assert.deepEqual(telling(sigs, 4, m.period), [0, 1, 2, 3], 'every step of one walk, in order');
+  const s = sheet(walking(), { cell: 32 });
+  assert.equal(s.shown, 4);
+  assert.deepEqual(s.picked, [0, 1, 2, 3]);
+  // going the other way, it says so
+  assert.equal(motion(parseGif(walking({ reverse: true }))).direction, 'right to left');
+});
+
+/** A GIF of `w`×`h` on a pale ground, one frame per entry of `spots` (each a list of [x, y, w, h] red boxes). */
+function boxes({ w, h, spots, delay = 10, palette = [[245, 240, 225], RED] }) {
+  const frames = spots.map((list) => {
+    const idx = new Array(w * h).fill(0);
+    for (const [bx, by, bw, bh] of list) for (let y = by; y < by + bh; y++) for (let x = bx; x < bx + bw; x++) if (x >= 0 && y >= 0 && x < w && y < h) idx[y * w + x] = 1;
+    return { idx, delay };
+  });
+  return makeGif({ w, h, palette, frames });
+}
+
+test('small things moving in a large picture are seen to move, and shown across all of their way', () => {
+  // a 12-pixel square crossing a 300×200 picture in 15 steps: too small a share of it to change the average much
+  const crossing = boxes({ w: 300, h: 200, spots: Array.from({ length: 15 }, (_, k) => [[k * 20, 90, 12, 12]]) });
+  const m = motion(parseGif(crossing));
+  assert.equal(m.still, false, 'a small thing crossing it moves');
+  assert.equal(m.direction, 'left to right');
+  const s = sheet(crossing, { cell: 64 });
+  assert.equal(s.shown, 4);
+  assert.equal(s.picked[0], 0);
+  assert.equal(s.picked.at(-1), 14, 'its last step too, not only its first few');
+  // an eye blinking, and a cursor: small, but they move
+  assert.equal(motion(parseGif(boxes({ w: 300, h: 300, spots: [[[140, 150, 12, 6]], [], [[140, 150, 12, 6]], []] }))).still, false);
+  assert.equal(motion(parseGif(boxes({ w: 400, h: 200, spots: [[[200, 90, 3, 16]], [], [[200, 90, 3, 16]], []] }))).still, false);
+  assert.equal(motion(parseGif(boxes({ w: 800, h: 600, spots: [[[400, 290, 3, 16]], [], [[400, 290, 3, 16]], []] }))).still, false, 'on a large picture too');
+});
+
+test('a bounce, a sway or a cut has no one way; a cut or a fade changes most of it; doubled frames change nothing', () => {
+  // up quickly, down slowly, over and over: up and down, not 'downward', wherever the GIF starts
+  const ys = [80, 40, 0, 16, 32, 48, 64, 72];
+  for (let start = 0; start < ys.length; start++) {
+    const turn = [...ys.slice(start), ...ys.slice(0, start)];
+    const bounce = boxes({ w: 32, h: 100, spots: [...turn, ...turn].map((y) => [[8, y, 16, 16]]) });
+    assert.equal(motion(parseGif(bounce)).direction, null, `a bounce starting at step ${start}`);
+  }
+  // a cut from one picture to another, and a fade from dark to light: the whole of it changes
+  const cut = boxes({ w: 24, h: 24, spots: [[], [], [], [], [[0, 0, 24, 24]], [[0, 0, 24, 24]], [[0, 0, 24, 24]], [[0, 0, 24, 24]]] });
+  assert.equal(motion(parseGif(cut)).part, 'most');
+  const greys = Array.from({ length: 32 }, (_, i) => [i * 8, i * 8, i * 8]);
+  const fade = makeGif({ w: 24, h: 24, palette: greys, frames: Array.from({ length: 30 }, (_, i) => ({ idx: new Array(576).fill(i) })) });
+  const faded = motion(parseGif(fade));
+  assert.equal(faded.still, false, 'a slow fade moves, though no one step changes much');
+  assert.equal(faded.part, 'most');
+  assert.equal(faded.period, null, 'a slow fade does not come round again, though frames two apart look alike');
+  // a walk with every frame shown twice is the same walk
+  const twice = boxes({ w: 16, h: 4, spots: [0, 0, 4, 4, 8, 8, 12, 12, 0, 0, 4, 4, 8, 8, 12, 12].map((x) => [[x, 0, 4, 4]]) });
+  const walked = motion(parseGif(twice));
+  assert.equal(walked.direction, 'left to right');
+  assert.equal(walked.part, 'most');
+});
+
+test('a repeat is a repeat only where everything comes back: a flicker does not hide a car driving through', () => {
+  // the sky flickers every frame; a car crosses the bottom once
+  const spots = Array.from({ length: 16 }, (_, k) => [...(k % 2 ? [[0, 0, 160, 40]] : []), [k * 10, 80, 12, 8]]);
+  const gif = boxes({ w: 160, h: 100, spots });
+  const m = motion(parseGif(gif));
+  assert.equal(m.period, null, 'the car never comes back round');
+  assert.equal(m.repeatMs, null);
+  const s = sheet(gif, { cell: 64 });
+  assert.ok(s.picked.at(-1) >= 12, 'the car is shown on its way, not only the first flicker');
+});
+
+test('a GIF that does not move is one moment, said to be still; one that plays once is said to', () => {
+  const same = makeGif({ w: 4, h: 4, palette: [BLACK, RED], frames: [{ idx: Array(16).fill(1) }, { idx: Array(16).fill(1) }, { idx: Array(16).fill(1) }] });
+  const s = sheet(same);
+  assert.equal(s.motion.still, true);
+  assert.equal(s.shown, 1);
+  const prompt = mind.lookPrompt(null, { from: 'Wren', text: 'hi' }, { shown: 1, frames: 3, seconds: 0.3, loop: 0, motion: s.motion });
+  assert.match(prompt, /this one does not move: it is a single picture/);
+  assert.doesNotMatch(prompt, /"moves"/);
+  const once = cleanGif(makeGif({ w: 16, h: 4, palette: [BLACK, RED], loop: null, frames: [{ idx: Array(64).fill(0) }, { idx: Array(64).fill(1) }] }));
+  assert.equal(once.loop, null, 'no loop block: it plays once');
+  assert.equal(mind.loopWords(null), 'it plays once and stops');
+  assert.equal(mind.loopWords(0), 'it plays over and over');
+  assert.equal(mind.loopWords(undefined), '', 'not known (a GIF kept from before this was): not said');
+  assert.deepEqual(mind.motionWords({ still: false, repeatMs: 500, direction: 'left to right', part: 'small', pauses: true }), [
+    'the same movement comes round again about every half a second',
+    'what changes moves left to right',
+    'only a small part of the picture changes',
+    'now and then it holds still for a moment',
+  ]);
+});
+
 /** A PNG's size and kind, and its pixels inflated. */
 function readPng(buf) {
   assert.deepEqual(Array.from(buf.subarray(0, 8)), [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -395,7 +512,7 @@ test('a GIF with a letter is taken as a file or a GIPHY link, cleaned, with its 
   const took = await takeGif({ gif: `data:image/gif;base64,${sent}` }, { maxMb: 1 });
   assert.ok(took.gif && !took.error);
   assert.ok(!took.gif.data.includes('secret-comment'));
-  assert.deepEqual(took.gif.moving, { frames: 3, ms: 400, width: 4, height: 4 });
+  assert.deepEqual(took.gif.moving, { frames: 3, ms: 400, width: 4, height: 4, loop: 0 });
   assert.equal(readPng(took.gif.still).kind, 6);
 
   assert.equal((await takeGif({ gif: Buffer.alloc(2 * 1048576, 7).toString('base64') }, { maxMb: 1 })).status, 413);
@@ -463,7 +580,40 @@ test('a letter with a GIF waits for its keeper, is looked at as moments in order
   assert.match(look.user, /sent you a letter with a GIF/);
   assert.match(look.user, /shown 3 moments of it side by side, in the order they happen/);
   const read = asked.find((r) => r.user?.includes('This is my cat doing the thing.') && r.kind !== 'look' && r.kind !== 'screen');
-  assert.match(read.user, /They sent a GIF with it \(a moving picture, 0\.4 seconds long/);
+  assert.match(read.user, /They sent a GIF with it \(a moving picture: 0\.4 seconds long; it plays over and over; (most|part) of the picture changes\)/);
+  assert.match(read.user, /How it moved: Something small slides/, 'how it moved, as its eyes said');
+  assert.match(read.user, /What you made of it then: A real leaf/, 'and what it made of it then, in its own words');
+  assert.match(look.user, /"moves": how it moves/);
+  assert.equal(look.schema, mind.GIF_LOOK_SCHEMA);
+  assert.match(look.user, /Measured from all of its frames: /);
+  assert.equal(stored.look.moves, 'Something small slides from one side to the other, then starts again.');
+  assert.equal(stored.look.motion, undefined, 'the measuring is kept with the GIF, not the look');
+  assert.equal(stored.moving.motion.frames, 3);
+
+  // what it saw goes on past the cycle: into its nights, into what it can recall, and into a conversation
+  const night = mind.sleepPrompt(life.state, [{ n: stored.readCycle, what: 'read', diary: 'A day.', letters: life.store.read(`cycles/${String(stored.readCycle).padStart(6, '0')}.json`).letters }], { kept: [], faded: [], forgotten: [], moved: [], lost: [] }, null);
+  assert.match(night, /read a letter from Wren: "This is my cat doing the thing\." It came with a GIF; you saw: "A green leaf lies flat/);
+  assert.match(night, /How it moved: "Something small slides/);
+  const recall = new Recall(life).build();
+  const item = recall.items.find((it) => it.kind === 'letter' && it.letter === held.id);
+  assert.match(item.text, /With it came a GIF; you saw: "A green leaf lies flat/, 'a sight can be recalled');
+  const called = recall.cue({ letters: [{ id: 'L999', from: 'Someone', text: 'nothing much', seen: 'a torn green leaf, its pale veins' }], cycle: 999, avoid: [], seen: {}, dwell: new Set() });
+  assert.ok(called.some((c) => c.id === item.id), 'and a new sight calls an old one up');
+  stored.reply = { text: 'A leaf, then.', cycle: stored.readCycle };
+  const back = life.addLetter({ from: 'Wren', text: 'Did you like it?', person: 'v1', inReplyTo: held.id });
+  const turn = life.conversation(life.letters.find((l) => l.id === back.id))[0];
+  assert.deepEqual(turn.saw, { see: stored.look.see, gif: true });
+  // and nothing held back goes on: a look moderation withheld is not carried
+  assert.equal(mind.sightOf({ look: { see: 'private', withheld: true } }), null);
+  assert.equal(mind.sightOf({ look: { failed: true } }), null);
+  // it is told truly what it can see
+  assert.match(mind.systemPrompt(life.state, life.cfg), /eyes of a kind: they see only the pictures people show you, photos and GIFs that come with letters/);
+  // only what it has been given: no letter photos, no GIFs, nothing at all
+  const without = (...gone) => mind.sensesLine({ abilities: life.state.abilities.filter((x) => !gone.includes(x)) }, life.cfg);
+  assert.doesNotMatch(without('photos'), /come with letters/);
+  assert.doesNotMatch(without('gifs'), /GIFs/);
+  assert.match(without('photos', 'errands', 'sight'), /^- You cannot see, hear, touch or search anything\./);
+  assert.doesNotMatch(mind.systemPrompt(life.state, life.cfg), /You cannot see, hear, touch or search anything\./);
   assert.match(life.state.milestones.find((m) => m.kind === 'first-moving')?.text || '', /saw something move for the first time: a GIF Wren sent/);
 
   // the cycle that read it keeps what makes it a GIF (so the page plays it, or keeps it still, and credits it)
@@ -476,7 +626,8 @@ test('a letter with a GIF waits for its keeper, is looked at as moments in order
   const shown = views.letters(life).find((l) => l.id === held.id);
   assert.equal(shown.photo, `returns/${held.id}.gif`);
   assert.equal(shown.still, `returns/${held.id}.still.png`);
-  assert.deepEqual(shown.moving, { frames: 3, ms: 400, width: 4, height: 4 });
+  assert.deepEqual({ ...shown.moving, motion: undefined }, { frames: 3, ms: 400, width: 4, height: 4, loop: 0, motion: undefined });
+  assert.equal(shown.moving.motion.still, false, 'what was measured of how it moves is kept with it');
   assert.ok(shown.look.verdict);
 
   // one its keeper turns away is not kept, nor its still
