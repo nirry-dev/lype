@@ -84,6 +84,11 @@ const DEFAULTS = {
     perHour: 6,
     // A letter may carry one photo (no larger than errands.maxPhotoMb); like every photo, it waits for its keeper first.
     photos: true,
+    // Or one GIF instead (with photos on): sent as a file no larger than maxGifMb (a public page's relay takes letters up
+    // to 6 MB, about 4 MB of GIF), or, with giphy on, as a link to one on GIPHY, which it fetches from GIPHY itself.
+    gifs: true,
+    maxGifMb: 4,
+    giphy: true,
   },
   moderation: {
     // "model": rules at the door, then the model screens each letter (and each reply); doubtful ones wait for the keeper.

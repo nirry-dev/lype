@@ -64,7 +64,7 @@ export function exportLife(cfg, out, { relayUrl = '', allModels = true } = {}) {
   const errands = views.errands(life);
   write('data/errands.json', errands);
   // the photos people brought back for its errands or sent with a letter (only those its keeper let through)
-  for (const photo of [...errands.flatMap((e) => e.returns).map((r) => r.photo), ...letters.map((l) => l.photo)]) {
+  for (const photo of [...errands.flatMap((e) => e.returns).map((r) => r.photo), ...letters.flatMap((l) => [l.photo, l.still])]) {
     if (!photo) continue;
     mkdirSync(join(out, 'data/returns'), { recursive: true });
     copyFileSync(store.path(photo), join(out, `data/${photo}`));

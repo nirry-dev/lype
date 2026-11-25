@@ -12,7 +12,7 @@ const PUBLIC_GET = [
   /^\/api\/night\/\d{1,5}$/,
   /^\/api\/(letters|you)(\?visitor=[\w-]{1,64})?$/,
   /^\/works\/\d{6}\.svg$/,
-  /^\/returns\/L\d{1,7}\.jpg$/,
+  /^\/returns\/L\d{1,7}(\.jpg|\.gif|\.still\.png)$/,
 ];
 const PUBLIC_POST = [/^\/api\/letters$/, /^\/api\/errands\/e\d{1,6}\/returns$/];
 const CHUNK = 256 * 1024;

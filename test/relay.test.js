@@ -8,7 +8,7 @@ import { loadConfig } from '../server/config.js';
 import { relayMayAsk } from '../server/relay.js';
 
 test('a relay may only ask for public things', () => {
-  for (const path of ['/api/state', '/api/cycle/12', '/api/cycle/latest', '/api/night/3', '/api/atlas', '/api/world', '/api/letters?visitor=abc-123_DEF', '/works/000012.svg', '/returns/L4.jpg']) {
+  for (const path of ['/api/state', '/api/cycle/12', '/api/cycle/latest', '/api/night/3', '/api/atlas', '/api/world', '/api/letters?visitor=abc-123_DEF', '/works/000012.svg', '/returns/L4.jpg', '/returns/L4.gif', '/returns/L4.still.png']) {
     assert.ok(relayMayAsk('GET', path), path);
   }
   assert.ok(relayMayAsk('POST', '/api/letters'));
@@ -18,6 +18,9 @@ test('a relay may only ask for public things', () => {
     ['POST', '/api/admin/wake'],
     ['GET', '/api/stream'],
     ['GET', '/returns/L4.jpg?key=secret'],
+    ['GET', '/returns/L4.gif?key=secret'],
+    ['GET', '/returns/L4.png'],
+    ['GET', '/returns/L4.still.gif'],
     ['GET', '/api/letters?visitor=x&key=secret'],
     ['GET', '/admin.json'],
     ['GET', '/works/../admin.json'],

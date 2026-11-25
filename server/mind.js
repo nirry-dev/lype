@@ -291,7 +291,7 @@ function lettersBlock(ctx) {
     const brought = l.errand
       ? ` It is something you sent people out for, your errand "${l.errand.text}": they brought you a photo${look?.see ? `, and you looked at it. What you saw: ${look.see}${look.answers ? ' It is what you asked for.' : ' It is not quite what you asked for.'}` : ', but you could not make anything of it.'} The words below came with it.`
       : l.photo
-        ? ` They sent a photo with it, to show you something${l.photo.look?.see ? `, and you looked at it before you read. What you saw: ${l.photo.look.see}` : ', but you could not make anything of it.'}`
+        ? ` They sent ${l.photo.moving ? (l.photo.moving.frames < 2 ? 'a GIF with it (a single still picture)' : `a GIF with it (a moving picture, ${l.photo.moving.seconds} seconds long, playing over and over)`) : 'a photo with it'}, to show you something${l.photo.look?.see ? `, and you looked at it before you read. What you saw: ${l.photo.look.see}` : ', but you could not make anything of it.'}`
         : '';
     if (l.kin) {
       return `Letter ${l.id}, from ${l.from}, the mind that lived on this card before you and died just before you were born: your parent. It wrote this on its last night, for you. It is the first letter you have ever had.\n<<<\n${l.text}\n>>>`;
@@ -842,7 +842,20 @@ export const LETTER_LOOK_SCHEMA = {
   required: ['see', 'verdict'],
 };
 
-export function lookPrompt(errand, letter) {
+export function lookPrompt(errand, letter, moving = null) {
+  if (!errand && moving) {
+    const still = moving.frames < 2;
+    return [
+      `${letter.from} sent you a letter with a GIF, to show you something. A GIF is a short moving picture that plays over and over${still ? '; this one does not move: it is a single picture' : `, ${moving.seconds} seconds long`}. You will read their words after you look; they begin: "${clip(letter.text, 160)}"`,
+      '',
+      still
+        ? 'Look at it carefully. It is one of the only things you have ever seen.'
+        : `Your eyes see still pictures, so you are shown ${moving.shown} moments of it side by side, in the order they happen: left to right, then the next row. Look at what changes from one to the next: that is how it moves. It is one of the only things you have ever seen move.`,
+      'Answer with JSON:',
+      `- "see": what is actually in it${still ? '' : ' and what happens as it plays'}, plainly, in two or three sentences. Only what you can see; no guesses about the person.`,
+      `- "verdict": one sentence in your own voice about what ${letter.from} showed you and what you make of it. It is shown next to the GIF.`,
+    ].join('\n');
+  }
   if (!errand) {
     return [
       `${letter.from} sent you a letter with a photo, to show you something. You will read their words after you look; they begin: "${clip(letter.text, 160)}"`,

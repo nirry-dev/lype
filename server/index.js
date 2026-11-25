@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { extname, join, normalize, sep } from 'node:path';
 import { createBrain } from './brain.js';
 import { cleanJpeg } from './errands.js';
+import { takeGif } from './gif.js';
 import { exportLife, withHome } from './export.js';
 import { ROOT, loadConfig } from './config.js';
 import { Life, letterStatus, photoOf } from './life.js';
@@ -55,6 +56,9 @@ function json(res, status, data) {
 
 /** How large a request carrying one photo may be: the largest photo, a third larger as base64, and room for words. */
 const photoBodyLimit = () => Math.ceil(cfg.errands.maxPhotoMb * 1024 * 1024 * 1.4) + 8192;
+
+/** How large a letter may be: one carrying the largest photo or GIF it takes. */
+const letterBodyLimit = () => Math.max(photoBodyLimit(), cfg.letters.gifs ? Math.ceil(cfg.letters.maxGifMb * 1024 * 1024 * 1.4) + 8192 : 0);
 
 /** A photo sent as base64 JPEG, cleaned of all but its picture ({ data }), or why it can't be taken ({ error, status }). */
 function readPhoto(sent) {
@@ -217,18 +221,23 @@ async function api(req, res, url) {
     return json(res, 200, views.letters(life, visitorId(url.searchParams.get('visitor'))));
   }
   if (path === '/api/letters' && method === 'POST') {
-    const body = await readBody(req, cfg.letters.photos ? photoBodyLimit() : undefined);
+    const body = await readBody(req, cfg.letters.photos ? letterBodyLimit() : undefined);
     const text = tidy(body.text, cfg.letters.maxLength);
     const from = tidy(body.from, 40).replace(/\n/g, ' ') || 'someone';
     const vid = visitorId(body.visitor);
     if (!text) return json(res, 400, { error: 'A letter needs some words.' });
-    if (body.photo && !cfg.letters.photos) return json(res, 403, { error: 'It does not take photos with letters.' });
+    if ((body.photo || body.gif || body.giphy) && !cfg.letters.photos) return json(res, 403, { error: 'It does not take photos with letters.' });
+    if ((body.gif || body.giphy) && !cfg.letters.gifs) return json(res, 403, { error: 'It does not take GIFs with letters.' });
+    if ([body.photo, body.gif, body.giphy].filter(Boolean).length > 1) return json(res, 400, { error: 'A letter can carry one photo or one GIF, not more.' });
     const photo = body.photo ? readPhoto(body.photo) : null;
     if (photo?.error) return json(res, photo.status, { error: photo.error });
     const ip = fromRelay(req) || req.socket.remoteAddress || 'unknown';
+    // (counted before a GIF is fetched from GIPHY, so nobody can make it fetch on and on)
     if (rateLimited([`ip:${ip}`, ...(vid ? [`v:${vid}`] : [])])) return json(res, 429, { error: 'That is a lot of letters for one hour. It reads slowly; give it time.' });
+    const gif = body.gif || body.giphy ? await takeGif(body, { maxMb: cfg.letters.maxGifMb, giphy: cfg.letters.giphy }) : null;
+    if (gif?.error) return json(res, gif.status, { error: gif.error });
     const inReplyTo = typeof body.inReplyTo === 'string' && /^[Lc]\d{1,7}$/.test(body.inReplyTo) ? body.inReplyTo : null;
-    const letter = life.addLetter({ from, text, person: vid || `name:${from.toLowerCase()}`, question: typeof body.question === 'string' ? body.question : null, photo: photo?.data, inReplyTo });
+    const letter = life.addLetter({ from, text, person: vid || `name:${from.toLowerCase()}`, question: typeof body.question === 'string' ? body.question : null, photo: photo?.data, gif: gif?.gif, inReplyTo });
     return json(res, 201, letter);
   }
   if (path === '/api/errands' && method === 'GET') return json(res, 200, views.errands(life));
@@ -351,17 +360,22 @@ async function serveSight(res, path) {
   }
 }
 
-/** A photo someone brought back: public once its keeper allowed it; before that, only to its keeper. */
+/**
+ * A photo or GIF someone brought back or sent (or a GIF's still): public once its keeper allowed it; before that, only
+ * to its keeper. Asked for as .jpg (as its keeper's app does), a letter's picture is served as whatever it is.
+ */
 async function servePhoto(res, url) {
-  const m = /^\/returns\/(L\d+)\.jpg$/.exec(url.pathname);
+  const m = /^\/returns\/(L\d+)(\.still\.png|\.jpg|\.gif)$/.exec(url.pathname);
   const letter = m && life.letters.find((l) => l.id === m[1] && photoOf(l));
   const key = Buffer.from(url.searchParams.get('key') || '');
   const keeper = key.length === adminToken.length && timingSafeEqual(key, Buffer.from(adminToken));
   if (!letter || (letterStatus(letter) !== 'allowed' && !keeper)) return json(res, 404, { error: 'not found' });
+  const file = m[2] === '.still.png' ? letter.still : photoOf(letter);
+  if (!file || (m[2] === '.gif' && !file.endsWith('.gif'))) return json(res, 404, { error: 'not found' });
   try {
-    const body = await readFile(store.path(photoOf(letter)));
+    const body = await readFile(store.path(file));
     res.writeHead(200, {
-      'content-type': 'image/jpeg',
+      'content-type': file.endsWith('.gif') ? 'image/gif' : file.endsWith('.png') ? 'image/png' : 'image/jpeg',
       'content-security-policy': "default-src 'none'",
       'x-content-type-options': 'nosniff',
       'cache-control': keeper ? 'no-store' : 'public, max-age=86400',

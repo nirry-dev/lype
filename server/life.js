@@ -10,6 +10,7 @@ import { Moments, clock } from './moments.js';
 import { Meanings } from './meaning.js';
 import { Recall } from './recall.js';
 import { cleanSvg } from '../web/lib/svgclean.js';
+import { sheet } from './gif.js';
 import { MAX_OPEN_ERRANDS, addErrand, decideErrand, errandReason, openErrands, photoSubject, sameAsk } from './errands.js';
 import { SHELVES, alike, consolidate, emptyMemory, fold, gist, refile, reinforce, sentences, similarity, strength, striking, understand, useMeaning, words } from './memory.js';
 import * as mind from './mind.js';
@@ -142,6 +143,8 @@ export function publicLetter(l, { own = false } = {}) {
       : null,
     // a photo sent with a letter: seen by nobody before its keeper lets it through
     ...('photo' in l ? { photo: letterStatus(l) === 'allowed' ? l.photo : null, look: publicLook(l.look), seenCycle: l.seenCycle ?? null } : {}),
+    // a GIF sent with a letter: its still (for pages where nothing moves), how it moves, and where it came from
+    ...(l.moving ? { gif: true, ...(letterStatus(l) === 'allowed' ? { still: l.still || null, moving: l.moving } : {}) } : {}),
   };
 }
 
@@ -154,6 +157,7 @@ export function publicCycle(c) {
       ...l,
       ...(replyWithheld ? { reply: null } : {}),
       ...(l.errand ? { errand: { ...l.errand, look: publicLook(l.errand.look) } } : {}),
+      ...('look' in l ? { look: publicLook(l.look) } : {}),
     })),
     ...(c.seal ? { seal: publicSeal(c.seal) } : {}),
   };
@@ -300,6 +304,11 @@ export class Life extends EventEmitter {
       s.abilities = [...s.abilities, 'photos'];
       this.notes.push('Since you last woke, your keeper let the people who write to you send one photo with a letter, to show you what their words are about. When a letter comes with a photo, you look at it before you read.');
       this.journalAdd({ kind: 'gift', text: 'Its keeper let people send it a photo with a letter.' });
+    }
+    if (this.cfg.letters.photos && this.cfg.letters.gifs && !s.abilities.includes('gifs')) {
+      s.abilities = [...s.abilities, 'gifs'];
+      this.notes.push('Since you last woke, your keeper let the people who write to you send a GIF with a letter instead of a photo: a short moving picture that plays over and over. Your eyes see still pictures only, so you are shown a few moments of it side by side, in the order they happen.');
+      this.journalAdd({ kind: 'gift', text: 'Its keeper let people send it a GIF with a letter: a moving picture.' });
     }
     // It named itself before a name had to be one you can call it by. It is asked once to choose again, and that one stays.
     if (s.name && !s.formerName && mind.cuteName(s.name).why) {
@@ -740,7 +749,7 @@ export class Life extends EventEmitter {
       world: inherited?.world || emptyWorld(),
       wishes: [],
       errands: [],
-      abilities: ['world', 'wishes', 'errands', ...(this.cfg.letters.photos ? ['photos'] : []), 'shapes', 'body', 'more-shapes', ...(this.maker.enabled ? ['making'] : []), ...(this.moments.enabled ? ['moments', ...(this.cfg.rhythm.bring ? ['bring'] : [])] : []), ...(this.cfg.rhythm.city ? ['city', 'city-told', ...(this.cfg.rhythm.sight ? ['sight'] : [])] : [])],
+      abilities: ['world', 'wishes', 'errands', ...(this.cfg.letters.photos ? ['photos', ...(this.cfg.letters.gifs ? ['gifs'] : [])] : []), 'shapes', 'body', 'more-shapes', ...(this.maker.enabled ? ['making'] : []), ...(this.moments.enabled ? ['moments', ...(this.cfg.rhythm.bring ? ['bring'] : [])] : []), ...(this.cfg.rhythm.city ? ['city', 'city-told', ...(this.cfg.rhythm.sight ? ['sight'] : [])] : [])],
       stats: { drawings: 0, writings: 0, questions: 0, errands: 0, errandsFilled: 0, rests: 0, built: 0, tended: 0, lettersRead: 0, replies: 0, waits: 0, forgotten: 0, faltered: 0 },
       milestones: [],
     };
@@ -1188,7 +1197,7 @@ export class Life extends EventEmitter {
         // writing back to its reply: what was said before, oldest first
         thread: l.inReplyTo ? this.conversation(l) : undefined,
         errand: l.errand ? { text: l.errand.text, look: looks.get(l.id) } : undefined,
-        photo: !l.errand && l.photo ? { look: looks.get(l.id) } : undefined,
+        photo: !l.errand && l.photo ? { look: looks.get(l.id), moving: l.moving ? { seconds: Math.round(l.moving.ms / 100) / 10, frames: l.moving.frames } : undefined } : undefined,
       })),
       errands: { canPost: this.cfg.errands.enabled && openErrands(s.errands).length < MAX_OPEN_ERRANDS },
       questions: s.questions
@@ -1272,7 +1281,7 @@ export class Life extends EventEmitter {
     // what it saw.
     const looks = new Map();
     for (const l of chosen.filter(photoOf)) {
-      this.setPhase('looking', l.errand ? `at what ${l.from} brought back` : `at the photo ${l.from} sent`);
+      this.setPhase('looking', l.errand ? `at what ${l.from} brought back` : l.moving ? `at the GIF ${l.from} sent` : `at the photo ${l.from} sent`);
       looks.set(l.id, await this.look(l, system));
     }
     const recallArgs = await this.prepareRecall(n, chosen);
@@ -1380,6 +1389,7 @@ export class Life extends EventEmitter {
         l.look = looks.get(l.id) || { failed: true, why: 'it did not look' };
         l.seenCycle = n;
         if (!l.look.failed) this.milestone('first-sight', `It saw something for the first time: a photo ${l.from} sent with a letter.`);
+        if (!l.look.failed && l.moving && l.moving.frames > 1) this.milestone('first-moving', `It saw something move for the first time: a GIF ${l.from} sent with a letter.`);
       }
       if (l.errand) {
         const look = looks.get(l.id) || { failed: true, why: 'it did not look' };
@@ -1474,7 +1484,7 @@ export class Life extends EventEmitter {
         text: l.text,
         question: l.question || null,
         ...(l.errand ? { errand: { id: l.errand.id, text: l.errand.text, photo: l.errand.photo, look: l.errand.look } } : {}),
-        ...(!l.errand && l.photo ? { photo: l.photo, look: l.look } : {}),
+        ...(!l.errand && l.photo ? { photo: l.photo, look: l.look, ...(l.moving ? { still: l.still || null, moving: l.moving } : {}) } : {}),
         reply: replyMap.get(l.id)?.text || null,
         ...(replyMap.get(l.id)?.withheld ? { replyWithheld: true } : {}),
       })),
@@ -1576,12 +1586,24 @@ export class Life extends EventEmitter {
     } catch {
       return { failed: true, why: 'the photo was missing' };
     }
+    // a GIF: its eyes take still pictures, so it is shown a few moments of it side by side, in order
+    let image = { type: 'image/jpeg', data: photo.toString('base64') };
+    let moving = null;
+    if (photoOf(letter).endsWith('.gif')) {
+      try {
+        const s = sheet(photo);
+        image = { type: 'image/png', data: s.png.toString('base64') };
+        moving = { shown: s.shown, frames: s.frames, seconds: Math.round(s.ms / 100) / 10 };
+      } catch {
+        return { failed: true, why: 'the GIF could not be read' };
+      }
+    }
     try {
       const raw = await this.brain.complete({
         kind: 'look',
         system,
-        user: mind.lookPrompt(errand, letter),
-        image: { type: 'image/jpeg', data: photo.toString('base64') },
+        user: mind.lookPrompt(errand, letter, moving),
+        image,
         maxTokens: 500,
         temperature: 0.5,
         schema: errand ? mind.LOOK_SCHEMA : mind.LETTER_LOOK_SCHEMA,
@@ -2304,10 +2326,12 @@ export class Life extends EventEmitter {
       if (letterStatus(l) === 'allowed') return { ok: false, reason: 'already allowed' };
       l.screen = { status: action === 'allow' ? 'allowed' : 'rejected', reason: 'its keeper decided', by: 'keeper', at };
       if (action === 'reject' && photoOf(l)) {
-        // A photo nobody may see isn't kept.
+        // A photo nobody may see isn't kept (nor a GIF, nor its still).
         rmSync(this.store.path(photoOf(l)), { force: true });
+        if (l.still) rmSync(this.store.path(l.still), { force: true });
         if (l.errand) l.errand.photo = null;
         else l.photo = null;
+        if (l.still) l.still = null;
       }
     } else if (action === 'release-reply' || action === 'drop-reply') {
       if (!l.reply?.withheld) return { ok: false, reason: 'no withheld reply' };
@@ -2324,7 +2348,9 @@ export class Life extends EventEmitter {
   // ---------- visitors ----------
 
   /** A new letter. Obvious problems are held at the door; the rest waits for the model's screen when it next wakes. */
-  addLetter({ from, text, person, question, errand = null, photo = null, pal = null, inReplyTo = null }) {
+  addLetter({ from, text, person, question, errand = null, photo = null, gif = null, pal = null, inReplyTo = null }) {
+    if (errand) gif = null; // an errand is answered with a photo
+    if (gif) photo = null; // one picture to a letter
     // writing back to what it wrote them: only to its reply to one of their own letters (else it is just a letter)
     const back = inReplyTo ? this.writingBackTo(inReplyTo, person) : null;
     const asked = question && !back ? this.state.questions.find((q) => q.id === question && q.open) : null;
@@ -2338,11 +2364,15 @@ export class Life extends EventEmitter {
         ? { status: 'allowed', reason: '', by: 'off', at }
         : rule
           ? { status: 'held', reason: rule, by: 'rules', at }
-          : mode === 'keeper' || photo
-            ? { status: 'held', reason: photo ? 'a photo waits for its keeper' : 'waiting for its keeper', by: 'keeper', at }
+          : mode === 'keeper' || photo || gif
+            ? { status: 'held', reason: photo || gif ? 'a photo waits for its keeper' : 'waiting for its keeper', by: 'keeper', at }
             : { status: 'pending', reason: 'not screened yet', at };
     const id = `L${this.letters.length + 1}`;
     if (photo) this.store.writeText(`returns/${id}.jpg`, photo);
+    if (gif) {
+      this.store.writeText(`returns/${id}.gif`, gif.data);
+      this.store.writeText(`returns/${id}.still.png`, gif.still);
+    }
     const letter = {
       id,
       from,
@@ -2353,6 +2383,7 @@ export class Life extends EventEmitter {
       questionText: asked?.text ?? null,
       ...(back ? { inReplyTo: back.id } : {}),
       ...(errand ? { errand: { id: errand.id, text: errand.text, photo: photo ? `returns/${id}.jpg` : null } } : photo ? { photo: `returns/${id}.jpg` } : {}),
+      ...(gif ? { photo: `returns/${id}.gif`, still: `returns/${id}.still.png`, moving: gif.moving } : {}),
       ...(pal ? { pal } : {}),
       screen,
     };
@@ -2493,6 +2524,8 @@ export class Life extends EventEmitter {
       },
       moderation: this.cfg.moderation.mode,
       letterPhotos: Boolean(this.cfg.letters.photos), // whether a letter may carry a photo
+      // whether it may carry a GIF instead (as a file up to so many MB, or a GIPHY link)
+      letterGifs: this.cfg.letters.photos && this.cfg.letters.gifs ? { maxMb: this.cfg.letters.maxGifMb, giphy: Boolean(this.cfg.letters.giphy) } : null,
       mortality: this.mortality(),
       // Who lived here before it, and (for a life that has ended) how it ended and what it left.
       lineage: {

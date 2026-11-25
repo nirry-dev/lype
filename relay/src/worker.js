@@ -13,7 +13,7 @@ const PUBLIC_GET = [
   /^\/api\/night\/\d{1,5}$/,
   /^\/api\/(letters|you)$/,
   /^\/works\/\d{6}\.svg$/,
-  /^\/returns\/L\d{1,7}\.jpg$/,
+  /^\/returns\/L\d{1,7}(\.jpg|\.gif|\.still\.png)$/, // photos and GIFs its keeper allowed (and a GIF's still)
 ];
 const PUBLIC_POST = [/^\/api\/letters$/, /^\/api\/errands\/e\d{1,6}\/returns$/];
 const KEPT_QUERY = new Set(['visitor']); // every other query parameter (a keeper key, say) is dropped
@@ -21,6 +21,8 @@ const PASSED_HEADERS = ['content-type', 'cache-control', 'content-security-polic
 const CHUNK = 256 * 1024; // messages larger than this are sent in parts
 const POSTS_PER_HOUR = 12; // per visitor address, before the creature's own (stricter) limits
 const WAIT_MS = 25000;
+const CACHE_BYTES = 24 * 1024 * 1024; // answers kept in memory, in all
+const CACHE_ONE = 6 * 1024 * 1024; // and the largest one kept
 const MAIL_MAX = 200; // letters waiting for it, in all
 const MAIL_PER_VISITOR = 3; // waiting from one visitor address
 const MAIL_BYTES = 8 * 1024; // a letter is a name, up to 1200 characters and a visitor key: far less than this
@@ -164,8 +166,18 @@ export class Room extends DurableObject {
     const answer = await this.ask(method, target, body, client).catch((err) => ({ status: 504, headers: {}, body: JSON.stringify({ error: err.message }) }));
     const ttl = method === 'GET' && answer.status === 200 ? freshFor(path, query) : 0;
     if (ttl) {
-      this.cache.set(target, { ...answer, until: Date.now() + ttl * 1000 });
-      if (this.cache.size > 400) this.cache.delete(this.cache.keys().next().value);
+      // (by count, and by size: a GIF can be megabytes, and the room's memory is small; a very large one isn't kept)
+      if (answer.body.length <= CACHE_ONE) {
+        this.cache.delete(target);
+        this.cache.set(target, { ...answer, until: Date.now() + ttl * 1000 });
+        let bytes = 0;
+        for (const v of this.cache.values()) bytes += v.body.length;
+        for (const [k, v] of this.cache) {
+          if (this.cache.size <= 400 && bytes <= CACHE_BYTES) break;
+          bytes -= v.body.length;
+          this.cache.delete(k);
+        }
+      }
     }
     return this.answer(answer);
   }
@@ -176,6 +188,7 @@ export class Room extends DurableObject {
     try {
       const letter = JSON.parse(body);
       if (typeof letter?.text !== 'string' || !letter.text.trim()) return json(400, { error: 'A letter needs some words.' });
+      if (letter.photo || letter.gif || letter.giphy) return json(400, { error: 'While it is away, a letter can carry only words. Send it without the photo or GIF, or again once it is back.' });
     } catch {
       return json(400, { error: 'That is not a letter.' });
     }
