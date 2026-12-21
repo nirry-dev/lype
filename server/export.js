@@ -22,6 +22,14 @@ export function withHome(page, home) {
       ${link}`);
 }
 
+/** The page with the stylesheets of the site it is published in after its own (publish.styles): paths on that site, or https addresses. */
+export function withStyles(page, styles) {
+  const links = (Array.isArray(styles) ? styles : [])
+    .filter((href) => /^(https:\/\/[\w.-]+(:\d+)?)?\/(?!\/)[\w./-]+\.css$/.test(href))
+    .map((href) => `<link rel="stylesheet" href="${href}" />`);
+  return links.length ? page.replace('</head>', `  ${links.join('\n    ')}\n  </head>`) : page;
+}
+
 const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
 /** Writes one life (cfg.dataDir) to `out`, and the lives before it to out/ancestors/<k>/. Returns what it wrote. */
@@ -108,7 +116,7 @@ export function exportLife(cfg, out, { relayUrl = '', allModels = true } = {}) {
   // Stamped URLs, so a browser (or a CDN) holding the previous export's files can't pair them with this page.
   const stamp = snapshotAt.replace(/\D/g, '').slice(0, 14);
   const relayMeta = /^https:\/\/[\w.-]+(:\d+)?\/?$|^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/.test(relayUrl || '') ? `\n    <meta name="iterant-relay" content="${relayUrl.replace(/\/$/, '')}" />` : '';
-  const page = withHome(readFileSync(join(web, 'index.html'), 'utf8'), cfg.publish?.home)
+  const page = withStyles(withHome(readFileSync(join(web, 'index.html'), 'utf8'), cfg.publish?.home), cfg.publish?.styles)
     .replace('<meta name="color-scheme" content="dark" />', `<meta name="color-scheme" content="dark" />\n    <meta name="iterant-snapshot" content="data/" />${relayMeta}`)
     .replace('href="style.css"', `href="style.css?v=${stamp}"`)
     .replace('src="app.js"', `src="app.js?v=${stamp}"`);

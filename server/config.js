@@ -118,6 +118,8 @@ const DEFAULTS = {
     url: '',
     // The site that copy lives on, linked at the left of its header as a way back ({ url, name }; "" url = no link).
     home: { url: '', name: '' },
+    // Stylesheets of that site, linked after the page's own: paths on it ("/art/site.css") or https addresses.
+    styles: [],
   },
   // Apps on this machine that may show its page inside their own window (origins like "http://127.0.0.1:8190", the Nirry
   // app's Lab › Lype). Nothing else may frame it.
