@@ -22,6 +22,22 @@ export function withHome(page, home) {
       ${link}`);
 }
 
+/**
+ * The page under its site's own menu: the `<header class="site-header">` of one of that site's pages (publish.header), with
+ * the link to this page marked. Read again at every export, so the menu here is the site's as it is now. Without one the
+ * page is left as it was.
+ */
+export function withHeader(page, sitePage, url) {
+  const header = sitePage?.match(/<header class="site-header">[\s\S]*?<\/header>/)?.[0];
+  if (!header) return page;
+  const here = /^https:\/\/[^/]+(\/[^?#]*)/.exec(url || '')?.[1];
+  const marked = header
+    .replace(/\r\n/g, '\n')
+    .replace(/ aria-current="[^"]*"/g, '')
+    .replace(/<a\b[^>]*?\shref="([^"?#]*)[^"]*"/g, (link, path) => (here && here !== '/' && path === here ? `${link} aria-current="page"` : link));
+  return page.replace('<body>', () => `<body>\n${marked}`);
+}
+
 /** The page with the stylesheets of the site it is published in after its own (publish.styles): paths on that site, or https addresses. */
 export function withStyles(page, styles) {
   const links = (Array.isArray(styles) ? styles : [])
@@ -116,7 +132,11 @@ export function exportLife(cfg, out, { relayUrl = '', allModels = true } = {}) {
   // Stamped URLs, so a browser (or a CDN) holding the previous export's files can't pair them with this page.
   const stamp = snapshotAt.replace(/\D/g, '').slice(0, 14);
   const relayMeta = /^https:\/\/[\w.-]+(:\d+)?\/?$|^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/.test(relayUrl || '') ? `\n    <meta name="iterant-relay" content="${relayUrl.replace(/\/$/, '')}" />` : '';
-  const page = withStyles(withHome(readFileSync(join(web, 'index.html'), 'utf8'), cfg.publish?.home), cfg.publish?.styles)
+  const bare = readFileSync(join(web, 'index.html'), 'utf8');
+  const site = cfg.publish?.header && existsSync(cfg.publish.header) ? readFileSync(cfg.publish.header, 'utf8') : '';
+  const under = withHeader(bare, site, cfg.publish.url);
+  // The site's menu has its own way home; without that menu, the page gets one.
+  const page = withStyles(under === bare ? withHome(bare, cfg.publish?.home) : under, cfg.publish?.styles)
     .replace('<meta name="color-scheme" content="dark" />', `<meta name="color-scheme" content="dark" />\n    <meta name="iterant-snapshot" content="data/" />${relayMeta}`)
     .replace('href="style.css"', `href="style.css?v=${stamp}"`)
     .replace('src="app.js"', `src="app.js?v=${stamp}"`);

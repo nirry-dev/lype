@@ -118,6 +118,9 @@ const DEFAULTS = {
     url: '',
     // The site that copy lives on, linked at the left of its header as a way back ({ url, name }; "" url = no link).
     home: { url: '', name: '' },
+    // A page of that site on this disk ("../site/index.html"): its <header class="site-header"> is shown above the page's own,
+    // in place of the way back. The site's stylesheet for it goes in "styles". "" = none.
+    header: '',
     // Stylesheets of that site, linked after the page's own: paths on it ("/art/site.css") or https addresses.
     styles: [],
   },
@@ -201,7 +204,7 @@ export function loadConfig(argv = process.argv.slice(2)) {
   cfg.maker = { ...cfg.maker, script: at(cfg.maker.script), python: cfg.maker.python ? expandHome(cfg.maker.python) : '' };
   // Only the configured life is published: never a mock, another --data folder, or the demo.
   const other = ['--mock', '--data', '--demo'].some((f) => argv.includes(f));
-  cfg.publish = { ...cfg.publish, dir: cfg.publish.dir && !other ? at(cfg.publish.dir) : '' };
+  cfg.publish = { ...cfg.publish, dir: cfg.publish.dir && !other ? at(cfg.publish.dir) : '', header: cfg.publish.header ? at(cfg.publish.header) : '' };
   // The same for the relay: only the configured life connects, unless a run names a relay itself (--relay <url>).
   if (arg(argv, '--relay')) cfg.relay = { ...cfg.relay, url: arg(argv, '--relay') };
   cfg.relay.connect = Boolean(cfg.relay.url) && (!other || Boolean(arg(argv, '--relay')));

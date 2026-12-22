@@ -3,7 +3,7 @@
 //   node server/publish.js     publish now (config.json "publish": { "dir": "../site/iterant", "git": true })
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { ROOT, loadConfig } from './config.js';
@@ -32,6 +32,8 @@ export function publish(cfg, message = 'Its life, published') {
   if (!dir) return Promise.resolve(false);
   queue = queue.then(async () => {
     try {
+      // The site's menu is read from its page here (publish.header), so that page is brought up to date first, if git can do it cleanly.
+      if (useGit && cfg.publish.header) await git(dirname(cfg.publish.header), 'pull', '-q', '--ff-only').catch(() => {});
       const relay = cfg.relay?.url ? ['--relay', cfg.relay.url] : [];
       const config = cfg.configFile ? ['--config', cfg.configFile] : []; // its own settings, not those of the folder's config.json
       await run(process.execPath, [join(ROOT, 'server', 'export.js'), '--out', dir, ...config, '--data', cfg.dataDir, ...relay], { windowsHide: true });

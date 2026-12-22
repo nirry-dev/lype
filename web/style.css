@@ -1090,15 +1090,57 @@ main {
   margin: 0;
 }
 
+/* ---------- under its site's own menu (publish.header) ---------- */
+
+/* The site's menu scrolls away and this page's tabs stay. Both keep to the site's column, so nothing shifts between pages. */
+body > .site-header {
+  position: relative;
+  z-index: 21;
+}
+.site-header ~ .top,
+.site-header ~ .admin-bar,
+.site-header ~ main {
+  padding-left: max(5%, 50% - 770px);
+  padding-right: max(5%, 50% - 770px);
+}
+.site-header ~ main {
+  max-width: none;
+}
+.site-header ~ .top {
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.site-header ~ .top .tabs {
+  order: 3;
+  width: 100%;
+  margin: 0;
+}
+.site-header ~ .top .status {
+  margin-left: auto;
+}
+.site-header ~ .top .write-cta {
+  order: 2;
+}
+/* the tabs always take a second row here, so what stays beside a replay stays below both */
+.site-header ~ main .replay > .presence-card {
+  top: 136px;
+}
+/* parts of a view already leave room for the tabs (scroll-margin-top); the site's own allowance would double it */
+html:has(> body > .site-header) {
+  scroll-padding-top: 0;
+}
+
 /* ---------- embedded in another page ---------- */
 
 .embed body {
   background: var(--bg);
 }
+.embed .site-header,
 .embed .top,
 .embed .admin-bar {
   display: none;
 }
+.embed .site-header ~ main,
 .embed main {
   padding: 16px;
 }
@@ -1126,6 +1168,7 @@ main {
 .still body {
   background: #000;
 }
+.still .site-header,
 .still .top,
 .still .admin-bar,
 .still .walk-mini,
