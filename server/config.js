@@ -123,6 +123,9 @@ const DEFAULTS = {
     header: '',
     // Stylesheets of that site, linked after the page's own: paths on it ("/art/site.css") or https addresses.
     styles: [],
+    // Optional site-specific page title and meta description; when "", any existing title/description in the exported index.html is preserved.
+    title: '',
+    description: '',
   },
   // Apps on this machine that may show its page inside their own window (origins like "http://127.0.0.1:8190", the Nirry
   // app's Lab › Lype). Nothing else may frame it.

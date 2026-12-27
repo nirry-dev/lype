@@ -3,6 +3,7 @@
 //   node server/export.js --out ../site/lype --data demo     export another life
 // Only what the public may see is written (screened letters, no visitor keys, no withheld replies).
 // The lives that lived here before it (data/ancestors/) are exported beside it, each replayable at ancestors/<k>/.
+import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,7 +29,7 @@ export function withHome(page, home) {
  * page is left as it was.
  */
 export function withHeader(page, sitePage, url) {
-  const header = sitePage?.match(/<header class="site-header">[\s\S]*?<\/header>/)?.[0];
+  const header = sitePage?.match(/<header\b[^>]*\bclass="[^"]*\bsite-header\b[^"]*"[^>]*>[\s\S]*?<\/header>/)?.[0];
   if (!header) return page;
   const here = /^https:\/\/[^/]+(\/[^?#]*)/.exec(url || '')?.[1];
   const marked = header
@@ -36,6 +37,23 @@ export function withHeader(page, sitePage, url) {
     .replace(/ aria-current="[^"]*"/g, '')
     .replace(/<a\b[^>]*?\shref="([^"?#]*)[^"]*"/g, (link, path) => (here && here !== '/' && path === here ? `${link} aria-current="page"` : link));
   return page.replace('<body>', () => `<body>\n${marked}`);
+}
+
+/**
+ * Keeps the title and description its site gave this page (or those set in publish.title / publish.description), so a
+ * nightly export does not overwrite "Orea · Nirry Labs" or a page-specific description back to web/index.html's defaults.
+ */
+export function withPageMeta(page, existingPage = '', publish = {}) {
+  let out = page;
+  const prevTitle = existingPage?.match(/<title>[\s\S]*?<\/title>/)?.[0];
+  if (publish?.title) out = out.replace(/<title>[\s\S]*?<\/title>/, () => `<title>${escapeHtml(publish.title)}</title>`);
+  else if (prevTitle) out = out.replace(/<title>[\s\S]*?<\/title>/, () => prevTitle);
+
+  const descRe = /<meta\b[^>]*\bname="description"[^>]*>/i;
+  const prevDesc = existingPage?.match(descRe)?.[0];
+  if (publish?.description) out = out.replace(descRe, () => `<meta name="description" content="${escapeHtml(publish.description)}" />`);
+  else if (prevDesc) out = out.replace(descRe, () => prevDesc);
+  return out;
 }
 
 /** The page with the stylesheets of the site it is published in after its own (publish.styles): paths on that site, or https addresses. */
@@ -133,10 +151,13 @@ export function exportLife(cfg, out, { relayUrl = '', allModels = true } = {}) {
   const stamp = snapshotAt.replace(/\D/g, '').slice(0, 14);
   const relayMeta = /^https:\/\/[\w.-]+(:\d+)?\/?$|^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/.test(relayUrl || '') ? `\n    <meta name="iterant-relay" content="${relayUrl.replace(/\/$/, '')}" />` : '';
   const bare = readFileSync(join(web, 'index.html'), 'utf8');
+  const prev = existsSync(join(out, 'index.html')) ? readFileSync(join(out, 'index.html'), 'utf8') : '';
   const site = cfg.publish?.header && existsSync(cfg.publish.header) ? readFileSync(cfg.publish.header, 'utf8') : '';
-  const under = withHeader(bare, site, cfg.publish.url);
+  let under = withHeader(bare, site, cfg.publish?.url);
+  if (under === bare && prev) under = withHeader(bare, prev, cfg.publish?.url);
   // The site's menu has its own way home; without that menu, the page gets one.
-  const page = withStyles(under === bare ? withHome(bare, cfg.publish?.home) : under, cfg.publish?.styles)
+  const titled = withPageMeta(under === bare ? withHome(bare, cfg.publish?.home) : under, prev, cfg.publish);
+  const page = withStyles(titled, cfg.publish?.styles)
     .replace('<meta name="color-scheme" content="dark" />', `<meta name="color-scheme" content="dark" />\n    <meta name="iterant-snapshot" content="data/" />${relayMeta}`)
     .replace('href="style.css"', `href="style.css?v=${stamp}"`)
     .replace('src="app.js"', `src="app.js?v=${stamp}"`);
@@ -181,6 +202,17 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   // --relay <url>: when the creature is reachable through that relay, the page goes live; when not, it plays this copy.
   const relayUrl = argv.includes('--relay') ? argv[argv.indexOf('--relay') + 1] : '';
   const out = resolve(outArg);
+  // Ensure the shared site page we read `<header class="site-header">` from is up to date even if a sibling creature briefly held git's lock.
+  if (cfg.publish?.git && cfg.publish?.header && cfg.publish?.dir && out === resolve(cfg.publish.dir) && existsSync(dirname(cfg.publish.header))) {
+    for (let i = 0; i < 4; i++) {
+      try {
+        execFileSync('git', ['-C', dirname(cfg.publish.header), 'pull', '-q', '--ff-only'], { windowsHide: true, stdio: 'ignore' });
+        break;
+      } catch {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
+      }
+    }
+  }
   const done = exportLife(cfg, out, { relayUrl });
   console.log(`Exported ${done.cycles} cycles and ${done.nights} nights of ${done.name || 'an unnamed life'}${done.ancestors ? ` (and the ${done.ancestors} before it)` : ''} to ${out}`);
 }

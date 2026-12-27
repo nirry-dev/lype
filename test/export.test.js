@@ -1,8 +1,12 @@
-// The published page keeps what its site adds to it: the way home and the site's own stylesheets.
+// The published page keeps what its site adds to it: the way home, the site's menu, its title, and its stylesheets.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { withHeader, withHome, withStyles } from '../server/export.js';
+import { loadConfig, ROOT } from '../server/config.js';
+import { exportLife, withHeader, withHome, withPageMeta, withStyles } from '../server/export.js';
+import { syncGitDir } from '../server/publish.js';
 
 const page = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
 
@@ -51,4 +55,138 @@ test('a page the menu has no link to marks none, and a site page without a menu 
   assert.equal(withHeader(page, site, 'https://example.com/sibling/').split('aria-current=').length, page.split('aria-current=').length);
   assert.equal(withHeader(page, site, 'https://example.com/').split('aria-current=').length, page.split('aria-current=').length);
   for (const none of ['', undefined, '<header class="top"></header>']) assert.equal(withHeader(page, none, 'https://example.com/lype/'), page);
+});
+
+test('withHeader keeps world-switch scripts, tolerates header attributes, and keeps every viewer hook world-switch needs', () => {
+  const richSite = `<!doctype html><body>
+<header class="site-header shared" data-nav="v2">
+<script type="module" src="/world-switch.js"></script>
+<div class="site-row">
+  <a class="site-logo" href="/">Nirry Labs</a>
+  <nav class="site-links" aria-label="Primary">
+    <a href="/experiments/">Experiments</a>
+    <a class="lype" href="/lype/#/place?lens=follow">Lype</a>
+  </nav>
+</div>
+</header></body>`;
+  const lypeOut = withHeader(page, richSite, 'https://nirry.net/lype/');
+  const oreaOut = withHeader(page, richSite, 'https://nirry.net/sibling/');
+  for (const out of [lypeOut, oreaOut]) {
+    assert.match(out, /<script type="module" src="\/world-switch\.js"><\/script>/);
+    assert.match(out, /<header class="top">\s*<a class="brand" href="#\/"/);
+    assert.match(out, /id="brand-dot"/);
+    assert.match(out, /id="brand-name"/);
+    assert.match(out, /id="brand-version"/);
+    assert.match(out, /<nav class="tabs" id="tabs"/);
+    assert.match(out, /id="pal-tab"/);
+    assert.match(out, /class="status" id="status"/);
+  }
+  assert.match(lypeOut, /class="lype" href="\/lype\/#\/place\?lens=follow" aria-current="page"/);
+  assert.doesNotMatch(oreaOut, /aria-current="page"/);
+});
+
+test('withPageMeta and exportLife preserve site-customized title and description across nightly re-exports', () => {
+  const existing = page
+    .replace('<title>Lype</title>', () => '<title>Orea · Nirry Labs</title>')
+    .replace(
+      /<meta\b[^>]*\bname="description"[^>]*>/,
+      () => '<meta name="description" content="Explore Orea’s world ($1 &amp; $&amp;) and follow the letters from Lype.">',
+    );
+  const kept = withPageMeta(page, existing);
+  assert.match(kept, /<title>Orea · Nirry Labs<\/title>/);
+  assert.match(kept, /content="Explore Orea’s world \(\$1 &amp; \$&amp;\) and follow the letters from Lype\."/);
+
+  // Explicit publish.title / publish.description override when configured
+  const overridden = withPageMeta(page, existing, { title: 'Custom · $1', description: 'Desc $& here' });
+  assert.match(overridden, /<title>Custom · \$1<\/title>/);
+  assert.match(overridden, /<meta name="description" content="Desc \$&amp; here" \/>/);
+
+  // Full exportLife re-export test on demo-life
+  const tmp = mkdtempSync(join(tmpdir(), 'lype-export-nav-'));
+  try {
+    const lifeDir = join(tmp, 'life');
+    const siteDir = join(tmp, 'site');
+    mkdirSync(siteDir, { recursive: true });
+    const outDir = join(siteDir, 'sibling');
+    cpSync(join(ROOT, 'examples', 'demo-life'), lifeDir, { recursive: true });
+    const siteIndex = join(siteDir, 'index.html');
+    writeFileSync(
+      siteIndex,
+      `<!doctype html><html><body><header class="site-header">\n<script type="module" src="/world-switch.js"></script>\n<div class="site-row"><a class="site-logo" href="/">Nirry Labs</a><nav class="site-links"><a class="lype" href="/lype/#/place?lens=follow">Lype</a></nav></div>\n</header></body></html>`,
+    );
+    const cfg = loadConfig(['--data', lifeDir]);
+    cfg.publish = {
+      dir: outDir,
+      git: false,
+      url: 'https://nirry.net/sibling/',
+      home: { url: 'https://nirry.net/', name: 'Nirry' },
+      header: siteIndex,
+      styles: ['/art/illustrations.css', '/navigation.css'],
+    };
+    exportLife(cfg, outDir);
+    // Simulate Astra customizing sibling/index.html title & description in the site repo
+    const idxFile = join(outDir, 'index.html');
+    const customized = readFileSync(idxFile, 'utf8')
+      .replace('<title>Lype</title>', '<title>Orea · Nirry Labs</title>')
+      .replace(
+        /<meta name="description" content="[^"]*" \/>/,
+        '<meta name="description" content="Explore Orea’s world and follow the letters from Lype that helped shape it. A creative project from Nirry Labs." />',
+      );
+    writeFileSync(idxFile, customized);
+
+    // Next nightly sleep re-exports into outDir: must preserve title, description, world-switch.js, and /navigation.css
+    exportLife(cfg, outDir);
+    const afterNight = readFileSync(idxFile, 'utf8');
+    assert.match(afterNight, /<title>Orea · Nirry Labs<\/title>/);
+    assert.match(
+      afterNight,
+      /<meta name="description" content="Explore Orea’s world and follow the letters from Lype that helped shape it\. A creative project from Nirry Labs\." \/>/,
+    );
+    assert.match(afterNight, /<script type="module" src="\/world-switch\.js"><\/script>/);
+    assert.match(afterNight, /<link rel="stylesheet" href="\/navigation\.css" \/>/);
+
+    // Even if site/index.html is temporarily empty during an edit, fallback keeps existing site-header
+    writeFileSync(siteIndex, '<!doctype html><html><body>editing...</body></html>');
+    exportLife(cfg, outDir);
+    const afterFallback = readFileSync(idxFile, 'utf8');
+    assert.match(afterFallback, /<script type="module" src="\/world-switch\.js"><\/script>/);
+    assert.match(afterFallback, /<title>Orea · Nirry Labs<\/title>/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('syncGitDir aborts cleanly on rebase conflict and re-exports cleanly if upstream updated header/index.html', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'lype-pub-nav-'));
+  try {
+    const calls = [];
+    let rebaseTries = 0;
+    let reExported = 0;
+    const fakeGit = async (_dir, ...args) => {
+      calls.push(args.join(' '));
+      const cmd = args.join(' ');
+      if (cmd === 'rev-parse --git-common-dir') return { stdout: tmp, stderr: '' };
+      if (cmd === 'diff --cached --quiet -- .') throw new Error('has changes');
+      if (cmd === 'rev-list --count HEAD..@{u}') return { stdout: rebaseTries === 0 ? '1\n' : '0\n', stderr: '' };
+      if (cmd === 'pull -q --rebase') {
+        rebaseTries++;
+        if (rebaseTries === 1) throw new Error('CONFLICT (content): Merge conflict in sibling/index.html');
+        return { stdout: '', stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    };
+    const ok = await syncGitDir(tmp, 'Orea became version 156', {
+      gitRunner: fakeGit,
+      reExport: async () => {
+        reExported++;
+      },
+    });
+    assert.equal(ok, true);
+    assert.equal(reExported, 1);
+    assert.ok(calls.includes('rebase --abort'));
+    assert.ok(calls.includes('reset --mixed HEAD~1'));
+    assert.ok(calls.includes('push -q'));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

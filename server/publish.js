@@ -2,8 +2,8 @@
 // repository, so a static site can follow a running creature without anyone reaching this machine.
 //   node server/publish.js     publish now (config.json "publish": { "dir": "../site/iterant", "git": true })
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { closeSync, existsSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { ROOT, loadConfig } from './config.js';
@@ -13,15 +13,106 @@ const git = (dir, ...args) => run('git', ['-C', dir, ...args], { windowsHide: tr
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Two creatures can publish into one repository at the same moment; git's lock is waited out, not fought. */
-async function gitRetry(dir, ...args) {
+async function gitRetry(dir, gitRunner, ...args) {
   for (let i = 0; ; i++) {
     try {
-      return await git(dir, ...args);
+      return await gitRunner(dir, ...args);
     } catch (err) {
       if (i >= 5 || !/index\.lock|cannot lock ref|Unable to create/i.test(String(err.stderr || err.message))) throw err;
       await pause(3000);
     }
   }
+}
+
+/**
+ * Cross-process file lock so multiple creatures publishing sibling folders inside one git checkout never race on
+ * commit/rebase/push. Stale lockfiles older than `staleMs` are cleared safely.
+ */
+export async function withRepoLock(lockFile, fn, { timeoutMs = 90_000, pollMs = 150, staleMs = 10 * 60_000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let fd = null;
+  while (fd === null) {
+    try {
+      fd = openSync(lockFile, 'wx');
+      writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      try {
+        const age = Date.now() - statSync(lockFile).mtimeMs;
+        if (age > staleMs) unlinkSync(lockFile);
+      } catch {}
+      if (Date.now() >= deadline) throw new Error(`timed out waiting for repo publish lock: ${lockFile}`);
+      await pause(pollMs);
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {}
+    try {
+      unlinkSync(lockFile);
+    } catch {}
+  }
+}
+
+async function resolveRepoLockPath(dir, gitRunner = git) {
+  const common = (await gitRunner(dir, 'rev-parse', '--git-common-dir')).stdout.trim();
+  const gitDir = isAbsolute(common) ? common : resolve(dir, common);
+  return join(gitDir, 'lype-publish.lock');
+}
+
+/**
+ * Commits only `dir`, fetches, rebases if behind upstream (aborting cleanly if a conflict occurs so HEAD is never left
+ * detached, and re-exporting on top of upstream if `reExport` is provided so upstream navigation/title edits always win),
+ * and pushes—serialized across sibling creature processes by `<git-common-dir>/lype-publish.lock`.
+ */
+export async function syncGitDir(dir, message, { gitRunner = git, lockOptions = {}, reExport = null } = {}) {
+  const lockFile = await resolveRepoLockPath(dir, gitRunner);
+  return withRepoLock(
+    lockFile,
+    async () => {
+      await gitRetry(dir, gitRunner, 'add', '-A', '--', '.');
+      const changed = await gitRunner(dir, 'diff', '--cached', '--quiet', '--', '.').then(
+        () => false,
+        () => true,
+      );
+      if (!changed) return true;
+      await gitRetry(dir, gitRunner, 'commit', '-q', '-m', message, '--', '.');
+      await gitRunner(dir, 'fetch', '-q');
+      const behind = Number((await gitRunner(dir, 'rev-list', '--count', 'HEAD..@{u}')).stdout.trim());
+      if (behind > 0) {
+        try {
+          await gitRetry(dir, gitRunner, 'pull', '-q', '--rebase');
+        } catch (err) {
+          await gitRunner(dir, 'rebase', '--abort').catch(() => {});
+          if (!reExport) throw err;
+          // Upstream changed this creature's exported page (e.g. a site navigation/title update): step back, pull upstream cleanly, and re-export on top.
+          await gitRetry(dir, gitRunner, 'reset', '--mixed', 'HEAD~1');
+          await gitRetry(dir, gitRunner, 'checkout', '--', '.');
+          await gitRetry(dir, gitRunner, 'clean', '-fd', '--', '.');
+          try {
+            await gitRetry(dir, gitRunner, 'pull', '-q', '--rebase');
+          } catch (pullErr) {
+            await gitRunner(dir, 'rebase', '--abort').catch(() => {});
+            throw pullErr;
+          }
+          await reExport();
+          await gitRetry(dir, gitRunner, 'add', '-A', '--', '.');
+          const stillChanged = await gitRunner(dir, 'diff', '--cached', '--quiet', '--', '.').then(
+            () => false,
+            () => true,
+          );
+          if (!stillChanged) return true;
+          await gitRetry(dir, gitRunner, 'commit', '-q', '-m', message, '--', '.');
+        }
+      }
+      await gitRetry(dir, gitRunner, 'push', '-q');
+      return true;
+    },
+    lockOptions,
+  );
 }
 
 let queue = Promise.resolve();
@@ -32,21 +123,20 @@ export function publish(cfg, message = 'Its life, published') {
   if (!dir) return Promise.resolve(false);
   queue = queue.then(async () => {
     try {
-      // The site's menu is read from its page here (publish.header), so that page is brought up to date first, if git can do it cleanly.
-      if (useGit && cfg.publish.header) await git(dirname(cfg.publish.header), 'pull', '-q', '--ff-only').catch(() => {});
       const relay = cfg.relay?.url ? ['--relay', cfg.relay.url] : [];
       const config = cfg.configFile ? ['--config', cfg.configFile] : []; // its own settings, not those of the folder's config.json
-      await run(process.execPath, [join(ROOT, 'server', 'export.js'), '--out', dir, ...config, '--data', cfg.dataDir, ...relay], { windowsHide: true });
+      const runExport = () => run(process.execPath, [join(ROOT, 'server', 'export.js'), '--out', dir, ...config, '--data', cfg.dataDir, ...relay], { windowsHide: true });
+      // The site's menu is read from its page here (publish.header), so that page is brought up to date first, serialized under the repo lock.
+      if (useGit && cfg.publish.header) {
+        const headerDir = dirname(cfg.publish.header);
+        const headerLock = await resolveRepoLockPath(headerDir).catch(() => null);
+        const pullHeader = () => gitRetry(headerDir, git, 'pull', '-q', '--ff-only').catch(() => {});
+        if (headerLock) await withRepoLock(headerLock, pullHeader).catch(() => {});
+        else await pullHeader();
+      }
+      await runExport();
       if (!useGit) return true;
-      // Only this folder is committed. Nothing else in the repository is touched or stashed: someone may be editing it.
-      await gitRetry(dir, 'add', '-A', '--', '.');
-      const changed = await git(dir, 'diff', '--cached', '--quiet', '--', '.').then(() => false, () => true);
-      if (!changed) return true;
-      await gitRetry(dir, 'commit', '-q', '-m', message, '--', '.');
-      await git(dir, 'fetch', '-q');
-      // Behind its remote: rebase onto it. With unsaved changes elsewhere git refuses, and the commit waits for the next night.
-      if (Number((await git(dir, 'rev-list', '--count', 'HEAD..@{u}')).stdout.trim())) await gitRetry(dir, 'pull', '-q', '--rebase');
-      await gitRetry(dir, 'push', '-q');
+      await syncGitDir(dir, message, { reExport: runExport });
       console.log(`published to ${dir}: ${message}`);
       return true;
     } catch (err) {

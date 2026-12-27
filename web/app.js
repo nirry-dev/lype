@@ -192,6 +192,8 @@ let BASE = '';
 // Framed inside another page (?embed): no header or keeper bar; the host page supplies the context.
 const EMBED = new URLSearchParams(location.search).has('embed');
 if (EMBED) document.documentElement.classList.add('embed');
+// Keep any site suffix on the page's <title> (such as " · Nirry Labs") when updating the creature's name.
+const TITLE_SITE = /\s+[·|—]\s+.+$/.exec(document.title)?.[0] || '';
 
 function snapshotFile(path) {
   const route = path.replace(/^\/?api\//, '').split('?')[0];
@@ -528,7 +530,7 @@ function renderChrome() {
   $('#brand-dot').style.setProperty('--dot', moodColor(s.mood));
   const palMode = $('#admin-pals');
   if (palMode && s.pals && document.activeElement !== palMode) palMode.value = s.pals.mode;
-  document.title = s.name || 'An unnamed mind';
+  document.title = `${s.name || 'An unnamed mind'}${TITLE_SITE}`;
   // Writing to it, from every view: hidden only where nothing can reach it (a recording, a life that has ended).
   const cta = $('#write-cta');
   if (cta) {
