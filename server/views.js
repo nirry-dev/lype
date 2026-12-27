@@ -63,7 +63,7 @@ export function world(life) {
     w: s.world.w,
     h: s.world.h,
     card: cardOf(s.world),
-    ...(s.world.terrain ? { terrain: s.world.terrain, terrainSeed: s.world.terrainSeed ?? 1 } : {}),
+    ...(s.world.terrain ? { terrain: s.world.terrain, terrainSeed: s.world.terrainSeed ?? 1, ...(s.world.riverOffset != null ? { riverOffset: s.world.riverOffset } : {}) } : {}),
     ...(s.world.plazas?.length ? { plazas: s.world.plazas } : {}),
     ...(s.world.traffic && Object.keys(s.world.traffic).length ? { traffic: s.world.traffic } : {}),
     at: s.world.at,

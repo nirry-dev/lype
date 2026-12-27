@@ -2573,6 +2573,7 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
       next.w !== world.w ||
       next.h !== world.h ||
       next.terrain !== world.terrain ||
+      next.riverOffset !== world.riverOffset ||
       JSON.stringify(next.things) !== JSON.stringify(world.things) ||
       JSON.stringify(next.quarters) !== JSON.stringify(world.quarters);
     world = next;
