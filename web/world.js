@@ -7,8 +7,9 @@
 // chose one, as a light), wandering from thing to thing while it rests, at its card while it thinks, at its building
 // site while it builds, and settled on the card at night. What it borrowed (ready-made models
 // from the catalogue in models/) stands among its own solids, in the colours it came in.
-import { COLORS, LOT, MADE, expand, formHeight, inlay, isMesh, partialParts } from './lib/form.js';
+import { COLORS, LOT, MADE, expand, formHeight, hasWalkthroughPortal, inlay, isMesh, normalizeSpan, partialParts } from './lib/form.js';
 import { clear as clearOf, route as routeOf } from './lib/route.js';
+import { WATER_LEVEL, elevationAtTile, isWaterTile, lotElevation, terrainNormalAtTile } from './lib/terrain.js';
 import { BLOCK, avenue } from './lib/town.js';
 
 /** Which mesh a part stands as: a borrowed model's id, or "made:<id>" for something made from its words. */
@@ -25,13 +26,15 @@ const WANDER = 14000; // with no moment to go by, how long it stays with each th
 const BODY = 0.042; // its body's steps, in world units: a body 24 steps tall stands about as high as a small house's door
 // Three ways to see its place: from above, the whole town at once; following it, low behind it as it goes about; and at
 // eye level, walking its streets yourself, a visitor a little shorter than its doors.
-export const LENSES = ['above', 'follow', 'eyes'];
+export const LENSES = ['above', 'follow', 'eyes', 'architect'];
 const EYE = 0.2; // a visitor's eyes, in world units (a door is 0.3 tall)
 const LENS = {
   above: { fov: FOV, near: 0.1 },
   follow: { fov: 0.85, near: 0.04, dist: 2.2, pitch: 0.42, fog: [4.5, 17] },
   eyes: { fov: 1.1, near: 0.02, fog: [3.5, 17] },
+  architect: { fov: 0.64, near: 0.05 },
 };
+const spanSpan = (nLots) => nLots * PITCH - (PITCH - SPAN);
 // At eye level it plays like a first-person game: the mouse looks (radians per pixel), and you can jump a little.
 const LOOK = 0.0022;
 const TILT = 1.45; // how far up or down you can look, short of straight up
@@ -163,11 +166,28 @@ function shadowTexture() {
   return c;
 }
 
-/** The town's tiles: every one within a step of its card or of something it built, and what each one is. */
+/** The town's tiles: every one within a step of its card or of something it built (including multi-lot footprints & riverbanks). */
 function townTiles(world) {
-  const built = new Map([[`${world.card.x},${world.card.y}`, { card: true }], ...world.things.map((t) => [`${t.x},${t.y}`, t])]);
+  const built = new Map([[`${world.card.x},${world.card.y}`, { card: true }]]);
+  const seeds = [world.card];
+  for (const t of world.things) {
+    const [sw, sd] = normalizeSpan(t.span);
+    for (let dx = 0; dx < sw; dx++) {
+      for (let dy = 0; dy < sd; dy++) {
+        built.set(`${t.x + dx},${t.y + dy}`, t);
+        seeds.push({ x: t.x + dx, y: t.y + dy });
+      }
+    }
+  }
+  if (world?.terrain && world.terrain !== 'flat') {
+    for (let y = 1; y < world.h - 1; y++) {
+      for (let x = 1; x < world.w - 1; x++) {
+        if (isWaterTile(x, y, world)) seeds.push({ x, y });
+      }
+    }
+  }
   const tiles = new Map();
-  for (const b of [world.card, ...world.things]) {
+  for (const b of seeds) {
     for (let dx = -1; dx <= 1; dx++) {
       for (let dy = -1; dy <= 1; dy++) {
         const x = b.x + dx;
@@ -175,8 +195,9 @@ function townTiles(world) {
         const key = `${x},${y}`;
         if (tiles.has(key)) continue;
         const t = built.get(key);
-        const kind = t?.card ? 'square' : t ? (t.ruin ? 'ruin' : 'built') : avenue(x, y, world.card) ? 'avenue' : 'lot';
-        tiles.set(key, { x, y, kind, along: (y - world.card.y) % BLOCK === 0, across: (x - world.card.x) % BLOCK === 0 });
+        const water = isWaterTile(x, y, world);
+        const kind = t?.card ? 'square' : t ? (t.bridge ? 'bridge' : t.ruin ? 'ruin' : 'built') : water ? 'water' : avenue(x, y, world.card) ? 'avenue' : 'lot';
+        tiles.set(key, { x, y, kind, water, along: (y - world.card.y) % BLOCK === 0, across: (x - world.card.x) % BLOCK === 0 });
       }
     }
   }
@@ -222,9 +243,12 @@ function groundTexture(world, margin) {
         tg.arc(x + px / 2, y + px / 2, px * r, 0, Math.PI * 2);
         tg.stroke();
       }
-    } else if (t.kind === 'avenue') {
+    } else if (t.kind === 'water') {
+      tg.fillStyle = '#253c4c';
+      tg.fillRect(x, y, px, px);
+    } else if (t.kind === 'avenue' || t.kind === 'bridge') {
       tg.fillStyle = '#6e6961';
-      if (t.along) tg.fillRect(x, y + px * 0.32, px, px * 0.36);
+      if (t.along || t.kind === 'bridge') tg.fillRect(x, y + px * 0.32, px, px * 0.36);
       if (t.across) tg.fillRect(x + px * 0.32, y, px * 0.36, px);
     } else {
       tg.fillStyle = t.kind === 'built' ? '#6c8755' : t.kind === 'ruin' ? '#5b5248' : '#5b7849';
@@ -232,6 +256,20 @@ function groundTexture(world, margin) {
       tg.strokeStyle = 'rgba(56, 52, 46, 0.6)';
       tg.lineWidth = 2;
       tg.strokeRect(x + o - 1, y + o - 1, lot + 2, lot + 2);
+    }
+  }
+  // Desire paths worn by repeated footsteps
+  if (world.traffic) {
+    for (const [k, count] of Object.entries(world.traffic)) {
+      if (count < 2) continue;
+      const [tx, ty] = k.split(',').map(Number);
+      const [px0, py0] = at(tx + 0.5, ty + 0.5);
+      const alpha = Math.min(0.55, count * 0.045);
+      const pgrad = tg.createRadialGradient(px0, py0, 2, px0, py0, px * 0.55);
+      pgrad.addColorStop(0, `rgba(176, 158, 128, ${alpha})`);
+      pgrad.addColorStop(1, 'rgba(176, 158, 128, 0)');
+      tg.fillStyle = pgrad;
+      tg.fillRect(px0 - px * 0.55, py0 - px * 0.55, px * 1.1, px * 1.1);
     }
   }
   const [mask, mg] = canvas2d(c.width, c.height);
@@ -760,6 +798,97 @@ function ringMesh() {
   return v;
 }
 
+/** v2 Dome cupola: hollow hemispherical shell open underneath. */
+function domeMesh() {
+  const v = [];
+  const LAT = 8;
+  const IN = 0.82;
+  const pt = (i, j, rad) => {
+    const th = (i / LAT) * (Math.PI / 2); // 0 at apex (y=1) down to pi/2 at rim (y=0)
+    const ph = (j / SIDES) * Math.PI * 2;
+    const n = [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)];
+    return [[n[0] * 0.5 * rad, n[1] * rad, n[2] * 0.5 * rad], n];
+  };
+  for (let i = 0; i < LAT; i++) {
+    for (let j = 0; j < SIDES; j++) {
+      const [a, b, c, d] = [pt(i, j, 1), pt(i + 1, j, 1), pt(i + 1, j + 1, 1), pt(i, j + 1, 1)];
+      for (const [p, n] of [a, b, c, a, c, d]) vert(v, p, n);
+      const [ia, ib, ic, id] = [pt(i, j, IN), pt(i + 1, j, IN), pt(i + 1, j + 1, IN), pt(i, j + 1, IN)];
+      for (const [p, n] of [ia, ic, ib, ia, id, ic]) vert(v, p, n.map((k) => -k));
+    }
+  }
+  for (let j = 0; j < SIDES; j++) {
+    const [ax, az] = ring(j);
+    const [bx, bz] = ring(j + 1);
+    quad(v, [ax * IN, 0, az * IN], [bx * IN, 0, bz * IN], [bx, 0, bz], [ax, 0, az], [0, -1, 0]);
+  }
+  return v;
+}
+
+/** v2 Barrel vault / bridge arch span: wide hollow opening underneath (68% clear span). */
+function vaultMesh() {
+  const poly = [[-0.5, 0], [-0.34, 0], [-0.34, 0.35]];
+  for (let i = 1; i < 14; i++) {
+    const a = Math.PI - (i / 14) * Math.PI;
+    poly.push([Math.cos(a) * 0.34, 0.35 + Math.sin(a) * 0.43]);
+  }
+  poly.push([0.34, 0.35], [0.34, 0], [0.5, 0], [0.5, 1], [-0.5, 1]);
+  return prism(poly, (u, v, w) => [u, v, w]);
+}
+
+/** v2 Stepped/sloped gothic flying buttress pier. */
+function buttressMesh() {
+  const poly = [[-0.5, 0], [0.5, 0], [0.5, 0.35], [0.15, 0.65], [0.15, 1], [-0.5, 1]];
+  return prism(poly, (u, v, w) => [u, v, w]);
+}
+
+/** v2 Tapered 8-sided steeple with flared base skirt. */
+function steepleMesh() {
+  return latheMesh([10, 0, 8, 2, 5, 4, 2.5, 7, 0.3, 10]);
+}
+
+/** 3D subdivided heightfield mesh + river water mesh for v2 terraced valley worlds. */
+function buildValleyMeshes(gl, world, margin) {
+  if (!world?.terrain || world.terrain === 'flat') return null;
+  const W = world.w + margin * 2;
+  const H = world.h + margin * 2;
+  const SUB = 2; // 2x2 subdivisions per tile for smooth hillsides & riverbanks
+  const NX = W * SUB;
+  const NZ = H * SUB;
+  const v = [];
+  const wv = [];
+  const ptAt = (ix, iz) => {
+    const tx = ix / SUB - margin - 0.5;
+    const tz = iz / SUB - margin - 0.5;
+    const wx = (tx - world.card.x + 0.5) * PITCH;
+    const wz = (tz - world.card.y + 0.5) * PITCH;
+    const wy = elevationAtTile(tx + 0.5, tz + 0.5, world);
+    const n = terrainNormalAtTile(tx + 0.5, tz + 0.5, world, PITCH);
+    const uv = [ix / NX, iz / NZ];
+    return { p: [wx, wy, wz], n, uv };
+  };
+  for (let ix = 0; ix < NX; ix++) {
+    for (let iz = 0; iz < NZ; iz++) {
+      const a = ptAt(ix, iz);
+      const b = ptAt(ix + 1, iz);
+      const c = ptAt(ix + 1, iz + 1);
+      const d = ptAt(ix, iz + 1);
+      for (const q of [a, d, c, a, c, b]) vert(v, q.p, q.n, q.uv);
+      if (a.p[1] < WATER_LEVEL || b.p[1] < WATER_LEVEL || c.p[1] < WATER_LEVEL || d.p[1] < WATER_LEVEL) {
+        const wa = [a.p[0], WATER_LEVEL, a.p[2]];
+        const wb = [b.p[0], WATER_LEVEL, b.p[2]];
+        const wc = [c.p[0], WATER_LEVEL, c.p[2]];
+        const wd = [d.p[0], WATER_LEVEL, d.p[2]];
+        quad(wv, wa, wd, wc, wb, UP);
+      }
+    }
+  }
+  return {
+    ground: mesh(gl, v),
+    water: wv.length ? mesh(gl, wv) : null,
+  };
+}
+
 /** Its own outline (points across its space, 0-10), raised straight up into a solid. */
 function outlineMesh(points) {
   const poly = [];
@@ -836,20 +965,25 @@ const GREY = [0.46, 0.45, 0.44];
  */
 function placedParts(t, form, dimsOf = () => null) {
   const c = t.ruin ? 0 : t.condition ?? 1;
+  const [sw, sd] = normalizeSpan(t.span || form?.span);
+  const lotW = LOT * sw;
+  const lotD = LOT * sd;
+  const spanW = spanSpan(sw);
+  const spanD = spanSpan(sd);
   const out = [];
   form.parts.forEach((p, i) => {
     const salt = `${t.id}|${i}`;
     const base = isMesh(p.shape) ? [1, 1, 1] : hex(COLORS[p.color] || COLORS.stone);
     const fade = t.ruin ? 0.75 : (1 - c) * 0.7;
     const color = base.map((v, k) => lerp(v, GREY[k], fade) * (t.ruin ? 0.8 : 1));
-    const size = [(p.w / LOT) * SPAN, p.h / LOT, (p.d / LOT) * SPAN];
+    const size = [(p.w / lotW) * spanW, p.h / LOT, (p.d / lotD) * spanD];
     // a borrowed model keeps its own proportions inside the space it was given
     const dims = isMesh(p.shape) && dimsOf(meshRef(p));
     if (dims) {
       const fit = Math.min(size[0] / dims[0], size[1] / dims[1], size[2] / dims[2]);
       for (let k = 0; k < 3; k++) size[k] = dims[k] * fit;
     }
-    const at = [((p.x + p.w / 2) / LOT - 0.5) * SPAN, p.y / LOT, ((p.z + p.d / 2) / LOT - 0.5) * SPAN];
+    const at = [((p.x + p.w / 2) / lotW - 0.5) * spanW, p.y / LOT, ((p.z + p.d / 2) / lotD - 0.5) * spanD];
     // set flush into the face of a block (a window, a door), it is drawn a hair proud of it rather than in the same plane
     const face = form.parts.map((q) => inlay(p, q)).find(Boolean);
     if (face) at['xyz'.indexOf(face[0])] += face[1] * 0.004;
@@ -945,6 +1079,7 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
   lensBar.setAttribute('aria-label', 'How to see its place');
   for (const [l, text, title] of [
     ['above', 'Above', 'The whole town from above'],
+    ['architect', 'Architect', 'Close 3/4 architectural view of the selected landmark'],
     ['follow', 'Follow', 'Low behind it, wherever it goes'],
     ['eyes', 'Eye level', 'Walk its streets yourself: click to look with the mouse, W A S D to move, Shift to run, Space to jump, Esc to let go'],
   ]) {
@@ -1041,6 +1176,10 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
     tube: mesh(gl, tubeMesh()),
     ring: mesh(gl, ringMesh()),
     stairs: mesh(gl, stairsMesh()),
+    dome: mesh(gl, domeMesh()),
+    vault: mesh(gl, vaultMesh()),
+    buttress: mesh(gl, buttressMesh()),
+    steeple: mesh(gl, steepleMesh()),
   };
   // solids from its own points, made once for each set of points
   const pointed = new Map();
@@ -1130,6 +1269,7 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
   white.getContext('2d').fillStyle = '#fff';
   white.getContext('2d').fillRect(0, 0, 2, 2);
   const tex = { white: texture(white), glow: texture(glowTexture()), shadow: texture(shadowTexture()), ground: null };
+  let valley = null; // { ground, water } 3D terrain relief meshes when world.terrain is active
 
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const MARGIN = 10;
@@ -1170,7 +1310,11 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
     return { dir: [Math.cos(a) * Math.cos(e), Math.sin(e), Math.sin(a) * Math.cos(e)], size: 0.35 + hash(`s${i}`) * 0.6, tw: hash(`t${i}`) * 6 };
   });
 
-  const toWorld = (p) => [(p.x - world.card.x) * PITCH, 0, (p.y - world.card.y) * PITCH];
+  const toWorld = (p) => {
+    const [sw, sd] = normalizeSpan(p.span);
+    const y0 = p.elevation != null ? p.elevation : lotElevation(p.x, p.y, world, [sw, sd]);
+    return [(p.x + (sw - 1) / 2 - world.card.x) * PITCH, y0, (p.y + (sd - 1) / 2 - world.card.y) * PITCH];
+  };
   const bounds = () => ({ x0: (-world.card.x - 1.5) * PITCH, x1: (world.w - world.card.x + 0.5) * PITCH, z0: (-world.card.y - 1.5) * PITCH, z1: (world.h - world.card.y + 0.5) * PITCH });
 
   function resize() {
@@ -1380,15 +1524,23 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
     gl.uniform1f(prog.uFogNear, fogNear);
     gl.uniform1f(prog.uFogFar, fogFar);
 
-    // the ground
+    // the ground (3D heightfield + river water when valley topography is active, classic flat plane otherwise)
     gl.uniform1f(prog.uLight, light);
     const gw = world.w + MARGIN * 2;
     const gh = world.h + MARGIN * 2;
     const gx = (gw / 2 - world.card.x - MARGIN - 0.5) * PITCH;
     const gz = (gh / 2 - world.card.y - MARGIN - 0.5) * PITCH;
-    draw(mat.model([0, -0.02, 0], 0, 0, [500, 1, 500]), meshes.flat, tex.white, [0.063, 0.075, 0.09, 1]);
-    gl.uniform1f(prog.uReceive, 1); // the ground takes the shadows of what stands on it
-    draw(mat.model([gx, 0, gz], 0, 0, [gw * PITCH, 1, gh * PITCH]), meshes.flat, tex.ground, [1, 1, 1, 1]);
+    draw(mat.model([0, -0.22, 0], 0, 0, [500, 1, 500]), meshes.flat, tex.white, [0.063, 0.075, 0.09, 1]);
+    gl.uniform1f(prog.uReceive, 1);
+    if (valley?.ground) {
+      draw(mat.model([0, 0, 0], 0, 0, [1, 1, 1]), valley.ground, tex.ground, [1, 1, 1, 1], { shade: 1 });
+      if (valley.water) {
+        const shimmer = reduced ? 0 : 0.04 * Math.sin(t * 1.8);
+        draw(mat.model([0, 0, 0], 0, 0, [1, 1, 1]), valley.water, tex.white, [0.22 + shimmer, 0.44 + shimmer, 0.62, 0.78], { shade: 1, depthWrite: false });
+      }
+    } else {
+      draw(mat.model([gx, 0, gz], 0, 0, [gw * PITCH, 1, gh * PITCH]), meshes.flat, tex.ground, [1, 1, 1, 1]);
+    }
     gl.uniform1f(prog.uReceive, 0);
 
     // pools of light on the ground: its light, you (seen from above)
@@ -1407,26 +1559,28 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
     // what it built, as solids, and what it set down round it
     const glows = [];
     for (const th of things) {
-      for (const q of th.around || []) solid('model', [th.pos[0] + q.at[0], q.at[1], th.pos[2] + q.at[2]], q.size, q.color, { yaw: q.yaw, tilt: q.tilt, model: q.p.model });
+      const yBase = th.pos[1] || 0;
+      for (const q of th.around || []) solid('model', [th.pos[0] + q.at[0], yBase + q.at[1], th.pos[2] + q.at[2]], q.size, q.color, { yaw: q.yaw, tilt: q.tilt, model: q.p.model });
       if (!th.form || (site && site.id === th.t.id)) continue;
       const lift = th === selected ? 0.03 + (reduced ? 0 : 0.015 * Math.sin(t * 2.4)) : 0;
       for (const q of th.placed) {
-        const at = [th.pos[0] + q.at[0], q.at[1] + lift, th.pos[2] + q.at[2]];
+        const at = [th.pos[0] + q.at[0], yBase + q.at[1] + lift, th.pos[2] + q.at[2]];
         solid(q.p.shape, at, q.size, q.color, { yaw: q.yaw, tilt: q.tilt, glow: q.glow ? 0.6 + night * 0.4 : 0, model: meshRef(q.p), points: q.p.points });
         if (q.glow) glows.push({ at: [at[0], at[1] + q.size[1] / 2, at[2]], r: Math.max(q.size[0], q.size[1], q.size[2]), color: q.color });
       }
       // its drawing, pinned to the front of its widest wall, as well as on its sign
       const wall = !th.t.ruin && th.t.sprite && th.tex && mural(th);
-      if (wall) draw(mat.model([th.pos[0] + wall.at[0], wall.at[1] + lift, th.pos[2] + wall.at[2]], 0, 0, [wall.size, wall.size, 1]), meshes.upright, th.tex, [1, 1, 1, 1], { shade: 1 });
+      if (wall) draw(mat.model([th.pos[0] + wall.at[0], yBase + wall.at[1] + lift, th.pos[2] + wall.at[2]], 0, 0, [wall.size, wall.size, 1]), meshes.upright, th.tex, [1, 1, 1, 1], { shade: 1 });
       // its sign: a post, and its drawing on a little card facing you
       if (th.signTex) {
-        const sx = th.pos[0] + SPAN * 0.42;
-        const sz = th.pos[2] + SPAN * 0.5;
-        solid('block', [sx, 0, sz], [0.025, 0.24, 0.025], [0.42, 0.32, 0.22]);
+        const [sw, sd] = normalizeSpan(th.t.span);
+        const sx = th.pos[0] + spanSpan(sw) * 0.42;
+        const sz = th.pos[2] + spanSpan(sd) * 0.5;
+        solid('block', [sx, yBase, sz], [0.025, 0.24, 0.025], [0.42, 0.32, 0.22]);
       }
       if (th === selected) {
         gl.uniform1f(prog.uLight, 1);
-        halo([th.pos[0], 0.02, th.pos[2]], 1.7, [0.55, 0.85, 0.8], 0.4);
+        halo([th.pos[0], yBase + 0.02, th.pos[2]], 1.7, [0.55, 0.85, 0.8], 0.4);
         gl.uniform1f(prog.uLight, light);
       }
     }
@@ -1781,7 +1935,27 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
   function blocks() {
     const r = reach();
     if (blocked?.v === placeVersion && blocked.r === r) return blocked;
-    blocked = { v: placeVersion, r, half: 0.47 + r, list: things.filter((th) => th.top > TALL).map((th) => [th.pos[0], th.pos[2]]) };
+    const single = [];
+    const rects = [];
+    const bridges = [];
+    for (const th of things) {
+      const [sw, sd] = normalizeSpan(th.t.span);
+      const hx = spanSpan(sw) / 2 + 0.02 + r;
+      const hz = spanSpan(sd) / 2 + 0.02 + r;
+      if (th.t.bridge) {
+        bridges.push({ x: th.pos[0], z: th.pos[2], hx, hz });
+        continue;
+      }
+      if (th.top <= TALL) continue;
+      const passable = hasWalkthroughPortal(th.form);
+      if (sw === 1 && sd === 1 && !passable) single.push([th.pos[0], th.pos[2]]);
+      else rects.push({ x: th.pos[0], z: th.pos[2], hx, hz, passable });
+    }
+    const water =
+      world?.terrain && world.terrain !== 'flat'
+        ? (wx, wz) => isWaterTile(Math.round(wx / PITCH + world.card.x), Math.round(wz / PITCH + world.card.y), world)
+        : undefined;
+    blocked = { v: placeVersion, r, half: 0.47 + r, list: single, rects, bridges, water };
     return blocked;
   }
   const clear = (a, c, b = blocks()) => clearOf(a, c, b);
@@ -1997,6 +2171,20 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
       walker.yaw = Math.atan2(walker.x - from.aim[0], walker.z - from.aim[2]);
       walker.pitch = 0;
       walker.lift = walker.rise = 0;
+    } else if (next === 'architect') {
+      const focusTh = selected || things.at(-1);
+      if (focusTh) {
+        const [sw, sd] = normalizeSpan(focusTh.t.span);
+        const spanRadius = Math.max(spanSpan(sw), spanSpan(sd));
+        cam.target = [focusTh.pos[0], (focusTh.pos[1] || 0) + Math.max(0.35, focusTh.top * 0.45), focusTh.pos[2]];
+        cam.goal = null;
+        cam.yaw = 0.785;
+        cam.pitch = 0.44;
+        cam.dist = clamp(1.8 + spanRadius * 1.45 + focusTh.top * 1.25, 2.4, 14);
+      } else {
+        cam.pitch = 0.44;
+        cam.dist = 5.5;
+      }
     } else if (next === 'follow') {
       follow.yaw = creature.heading + Math.PI;
       follow.offset = 0;
@@ -2380,12 +2568,21 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
 
   async function show(next, nextLook = {}) {
     const first = !world;
-    const changed = !world || JSON.stringify(next.things) !== JSON.stringify(world.things) || JSON.stringify(next.quarters) !== JSON.stringify(world.quarters);
+    const changed =
+      !world ||
+      next.w !== world.w ||
+      next.h !== world.h ||
+      next.terrain !== world.terrain ||
+      JSON.stringify(next.things) !== JSON.stringify(world.things) ||
+      JSON.stringify(next.quarters) !== JSON.stringify(world.quarters);
     world = next;
     look = { ...look, ...nextLook };
     if (changed) {
       if (tex.ground) gl.deleteTexture(tex.ground);
       tex.ground = texture(groundTexture(world, MARGIN));
+      if (valley?.ground?.buf) gl.deleteBuffer(valley.ground.buf);
+      if (valley?.water?.buf) gl.deleteBuffer(valley.water.buf);
+      valley = buildValleyMeshes(gl, world, MARGIN);
       town = townScenery(world);
       street = streetScenery(world, dimsOf);
       for (const q of quarterLabels) q.el.remove();
@@ -2567,7 +2764,39 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
       schedule();
     },
     focus: (id) => choose(id, { fly: true }),
-    /** See its place from above, following it, or at eye level (LENSES). */
+    /** Frame a specific structure (or latest landmark) from a canonical posed 3D architectural angle (`iso_ne`, `iso_sw`, `front`, `above_close`, `above`). */
+    inspect: (id = null, angle = 'iso_ne') => {
+      const th = (id && things.find((x) => x.t.id === id)) || selected || things.at(-1);
+      if (angle === 'above' && !id) {
+        setLens('above');
+        return;
+      }
+      setLens('architect');
+      const presets = {
+        iso_ne: { yaw: 0.785, pitch: 0.46, scale: 1.0 },
+        iso_sw: { yaw: 3.927, pitch: 0.46, scale: 1.0 },
+        front: { yaw: 0.0, pitch: 0.22, scale: 0.92 },
+        above_close: { yaw: 0.6, pitch: 1.18, scale: 1.2 },
+        above: { yaw: 0.6, pitch: 0.52, scale: 1.6 },
+      };
+      const p = presets[angle] || presets.iso_ne;
+      if (th) {
+        selected = th;
+        const [sw, sd] = normalizeSpan(th.t.span);
+        const spanRadius = Math.max(spanSpan(sw), spanSpan(sd));
+        cam.target = [th.pos[0], (th.pos[1] || 0) + Math.max(0.32, th.top * 0.45), th.pos[2]];
+        cam.goal = null;
+        cam.yaw = p.yaw;
+        cam.pitch = p.pitch;
+        cam.dist = clamp((1.75 + spanRadius * 1.45 + th.top * 1.25) * p.scale, 2.2, 18);
+      } else {
+        cam.yaw = p.yaw;
+        cam.pitch = p.pitch;
+      }
+      dirty = true;
+      schedule();
+    },
+    /** See its place from above, architect close-up, following it, or at eye level (LENSES). */
     lens: (l) => setLens(l),
     destroy,
   };

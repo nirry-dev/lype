@@ -1,31 +1,60 @@
-// A thing's shape: a few simple solids it stacks on its lot, so its place can be walked around in three dimensions.
-// Shared by the server (which asks for a shape and keeps it) and the page (which draws it, and watches it arrive).
-// A lot is one tile of its map, 10 by 10 steps across; a thing may stand up to 24 steps tall.
+// A thing's shape: solids and architectural grammars stacked on one or more lots, so its place can be walked around in 3D.
+// Shared by the server (which compiles, diagnoses and stores shapes) and the page (which draws them in WebGL).
+// v1 single lots are 10 by 10 steps across and up to 24 steps tall (integer steps).
+// v2 architectural mode unlocks 0.25-step precision, multi-lot spans (e.g. 2x2 landmarks, 3x1 bridges), heights up to 48,
+// hollow-interior portal physics (arches, vaults, domes, tubes, rings), and parametric architectural macros.
 
 export const LOT = 10;
 export const TALL = 24;
+export const TALL_V2 = 48;
+export const MIN_STEP_V2 = 0.25;
 export const MAX_PARTS = 24;
-/** What its parts become once its pieces and patterns are laid out: the most that stand in one thing. */
+export const MAX_PARTS_V2 = 48;
+/** What its parts become once its pieces, macros and patterns are laid out. */
 export const MAX_SOLIDS = 64;
-export const SHAPES = ['block', 'cylinder', 'cone', 'ball', 'roof', 'pyramid', 'wedge', 'arch', 'tube', 'ring', 'stairs', 'outline', 'lathe'];
+export const MAX_SOLIDS_V2 = 160;
+
+export const SHAPES = [
+  'block',
+  'cylinder',
+  'cone',
+  'ball',
+  'roof',
+  'pyramid',
+  'wedge',
+  'arch',
+  'tube',
+  'ring',
+  'stairs',
+  'outline',
+  'lathe',
+  'dome',
+  'vault',
+  'buttress',
+  'steeple',
+];
 /** Shapes drawn from its own points: an outline raised into a solid, a profile spun round. */
 export const POINTED = ['outline', 'lathe'];
-/** Ready-made pieces it can build with, each laid out as a few solids inside the space it is given. */
-export const PIECES = ['tree', 'pine', 'column', 'fence', 'lamp', 'door', 'window', 'bench'];
+/** Shapes with hollow pass-through portals or interior courtyards/canopies so smaller parts can stand inside or under them. */
+export const HOLLOW_SHAPES = ['arch', 'vault', 'tube', 'ring', 'dome'];
+/** Ready-made pieces and v2 architectural macros, each compiled into solids inside its bounding box. */
+export const MACROS = ['colonnade', 'courtyard', 'arcade', 'bridge', 'pavilion', 'tier_tower'];
+export const PIECES = ['tree', 'pine', 'column', 'fence', 'lamp', 'door', 'window', 'bench', ...MACROS];
 /**
  * Parts of a creature, for a body: they hold on to the part they are set against (an eye on a head, a wing on a side)
- * instead of being pushed off it, and the page gives them life (eyes blink, wings move, feet step). Each is laid out
- * as a few solids facing the front of its space, the side at z 10.
+ * instead of being pushed off it, and the page gives them life (eyes blink, wings move, feet step).
  */
 export const FEATURES = ['eye', 'beak', 'wing', 'foot', 'ear', 'tail'];
-/** Ways one part can stand many times: in a row, in a ring round the middle of its lot, or mirrored. */
-export const PATTERNS = ['none', 'row', 'ring', 'mirror'];
+/** Ways one part can stand many times: in a row, in a ring round the middle of its canvas, mirrored, or in a 2D grid. */
+export const PATTERNS = ['none', 'row', 'ring', 'mirror', 'grid'];
 /** A part may instead be a ready-made model it borrows (see server/models.js), at most this many in one thing. */
 export const MODEL = 'model';
 export const MAX_BORROWED = 6;
+export const MAX_BORROWED_V2 = 12;
 /** A part may instead be something made from its words (see server/maker.js), at most this many in one thing. */
 export const MADE = 'made';
 export const MAX_MADE = 2;
+export const MAX_MADE_V2 = 4;
 /** A borrowed model or a made thing: a mesh that keeps its own proportions inside the space it is given. */
 export const isMesh = (shape) => shape === MODEL || shape === MADE;
 
@@ -52,12 +81,41 @@ export const COLORS = {
 };
 
 const int = (lo, hi) => ({ type: 'integer', minimum: lo, maximum: hi });
+const num = (lo, hi) => ({ type: 'number', minimum: lo, maximum: hi });
+
+/** Normalize span [spanW, spanD] in lots (1..4 each). */
+export function normalizeSpan(span) {
+  if (!Array.isArray(span) || span.length < 2) return [1, 1];
+  const sw = Math.min(4, Math.max(1, Math.round(Number(span[0])) || 1));
+  const sd = Math.min(4, Math.max(1, Math.round(Number(span[1])) || 1));
+  return [sw, sd];
+}
+
+export function canvasDims(opts = {}) {
+  const [sw, sd] = normalizeSpan(opts.span);
+  const v2 = Boolean(opts.v2 || opts.fine || sw > 1 || sd > 1 || (opts.tall && opts.tall > TALL));
+  return {
+    span: [sw, sd],
+    lotW: LOT * sw,
+    lotD: LOT * sd,
+    tall: opts.tall ? Math.min(64, Math.max(TALL, Number(opts.tall) || TALL)) : v2 ? TALL_V2 : TALL,
+    fine: Boolean(opts.fine ?? v2),
+    step: opts.fine || v2 ? MIN_STEP_V2 : 1,
+    maxParts: opts.maxParts || (v2 ? MAX_PARTS_V2 : MAX_PARTS),
+    maxSolids: opts.maxSolids || (v2 ? MAX_SOLIDS_V2 : MAX_SOLIDS),
+    maxBorrowed: v2 ? MAX_BORROWED_V2 : MAX_BORROWED,
+    maxMade: v2 ? MAX_MADE_V2 : MAX_MADE,
+  };
+}
 
 /**
- * What it answers with. Offered models to borrow, a part may be "model" and name one of them ("none" otherwise); able to
- * have things made, a part may be "made" and "describe" it.
+ * JSON Schema for LLM structured output.
+ * Preserves exact v1 integer schema by default; enables fractional 0.25 steps, multi-lot bounds, and grid repeats when fine/v2 is set.
  */
-export function formSchema(models = [], { made = false, body = false } = {}) {
+export function formSchema(models = [], { made = false, body = false, span = [1, 1], fine = false, v2 = false, tall = null } = {}) {
+  const dims = canvasDims({ span, fine, v2, tall });
+  const coord = dims.fine ? num : int;
+  const minSize = dims.fine ? dims.step : 1;
   const borrow = models.length ? { model: { type: 'string', enum: ['none', ...models] } } : {};
   return {
     type: 'object',
@@ -66,28 +124,31 @@ export function formSchema(models = [], { made = false, body = false } = {}) {
       parts: {
         type: 'array',
         minItems: 1,
-        maxItems: MAX_PARTS,
+        maxItems: dims.maxParts,
         items: {
           type: 'object',
           additionalProperties: false,
           properties: {
-            shape: { type: 'string', enum: [...SHAPES, ...PIECES, ...(body ? FEATURES : []), ...(models.length ? [MODEL] : []), ...(made ? [MADE] : [])] },
+            shape: {
+              type: 'string',
+              enum: [...SHAPES, ...PIECES, ...(body ? FEATURES : []), ...(models.length ? [MODEL] : []), ...(made ? [MADE] : [])],
+            },
             ...borrow,
-            x: int(0, LOT),
-            z: int(0, LOT),
-            y: int(0, TALL),
-            w: int(1, LOT),
-            d: int(1, LOT),
-            h: int(1, TALL),
+            x: coord(0, dims.lotW),
+            z: coord(0, dims.lotD),
+            y: coord(0, dims.tall),
+            w: coord(minSize, dims.lotW),
+            d: coord(minSize, dims.lotD),
+            h: coord(minSize, dims.tall),
             color: { type: 'string', enum: Object.keys(COLORS) },
             glow: { type: 'boolean' },
-            // optional: how far it is turned (degrees), its own points, and a pattern it repeats in
             turn: int(0, 359),
-            points: { type: 'array', items: int(0, 10), maxItems: 24 },
-            repeat: int(1, 12),
+            points: { type: 'array', items: coord(0, 10), maxItems: 24 },
+            repeat: int(1, 16),
+            repeatZ: int(1, 16),
             pattern: { type: 'string', enum: PATTERNS },
-            dx: int(-10, 10),
-            dz: int(-10, 10),
+            dx: coord(-dims.lotW, dims.lotW),
+            dz: coord(-dims.lotD, dims.lotD),
             ...(made ? { describe: { type: 'string', maxLength: 120 } } : {}),
           },
           required: ['shape', ...Object.keys(borrow), 'x', 'z', 'y', 'w', 'd', 'h', 'color', 'glow'],
@@ -100,16 +161,22 @@ export function formSchema(models = [], { made = false, body = false } = {}) {
 
 export const FORM_SCHEMA = formSchema();
 
+const round2 = (v) => Math.round(v * 100) / 100;
 const clampInt = (v, lo, hi) => Math.min(hi, Math.max(lo, Math.round(Number(v)) || 0));
+const clampStep = (v, lo, hi, step = 1) => {
+  if (step === 1) return clampInt(v, lo, hi);
+  const n = Number(v);
+  const snapped = Number.isFinite(n) ? Math.round(n / step) * step : 0;
+  return round2(Math.min(hi, Math.max(lo, snapped)));
+};
 
 /**
- * One part as it may stand: a known shape and colour, inside its lot, at least one step in every direction. A borrowed
- * model must be one `model(name)` knows (it gives the model's id), or the part is dropped; without `model` (on the
- * page, while it is still writing) its name is kept as written.
+ * Validate and normalize one raw part inside the lot/multi-lot canvas.
  */
-export function cleanPart(raw, { model = null, made = null } = {}) {
+export function cleanPart(raw, { model = null, made = null, span = [1, 1], fine = false, v2 = false, tall = null } = {}) {
   if (!raw || typeof raw !== 'object') return null;
-  // something to be made from its words: its id once the server has taken the words (on the page, the words alone)
+  const dims = canvasDims({ span, fine, v2, tall });
+  const step = dims.step;
   let wanted = null;
   if (raw.shape === MADE) {
     const describe = typeof raw.describe === 'string' ? raw.describe.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
@@ -123,26 +190,31 @@ export function cleanPart(raw, { model = null, made = null } = {}) {
     borrowed = model ? model(raw.model) : typeof raw.model === 'string' && raw.model !== 'none' ? raw.model.slice(0, 80) : null;
     if (!borrowed) return null;
   }
-  let shape = wanted ? MADE : borrowed ? MODEL : SHAPES.includes(raw.shape) || PIECES.includes(raw.shape) || FEATURES.includes(raw.shape) ? raw.shape : 'block';
-  const w = clampInt(raw.w, 1, LOT);
-  const d = clampInt(raw.d, 1, LOT);
-  const h = clampInt(raw.h, 1, TALL);
-  // its own points: pairs of steps 0-10 across the part (an outline needs three corners, a profile two heights)
+  const knownShape = SHAPES.includes(raw.shape) || PIECES.includes(raw.shape) || FEATURES.includes(raw.shape);
+  const shape = wanted ? MADE : borrowed ? MODEL : knownShape ? raw.shape : 'block';
+  const w = clampStep(raw.w, step, dims.lotW, step);
+  const d = clampStep(raw.d, step, dims.lotD, step);
+  const h = clampStep(raw.h, step, dims.tall, step);
+
   let points = null;
+  let finalShape = shape;
   if (POINTED.includes(shape)) {
-    const nums = Array.isArray(raw.points) ? raw.points.slice(0, 24).map((v) => clampInt(v, 0, 10)) : [];
+    const nums = Array.isArray(raw.points) ? raw.points.slice(0, 24).map((v) => clampStep(v, 0, 10, step)) : [];
     if (nums.length % 2) nums.pop();
     if (nums.length >= (shape === 'outline' ? 6 : 4)) points = nums;
-    else shape = shape === 'outline' ? 'block' : 'cylinder';
+    else finalShape = shape === 'outline' ? 'block' : 'cylinder';
   }
   const turn = clampInt(raw.turn, 0, 359);
-  const repeat = clampInt(raw.repeat, 1, 12);
+  const repeat = clampInt(raw.repeat, 1, dims.fine ? 16 : 12);
+  const repeatZ = clampInt(raw.repeatZ, 1, 16);
   const pattern = PATTERNS.includes(raw.pattern) && raw.pattern !== 'none' ? raw.pattern : null;
+  const hasPattern = pattern && (repeat > 1 || pattern === 'mirror' || (pattern === 'grid' && (repeat > 1 || repeatZ > 1)));
+
   return {
-    shape,
-    x: clampInt(raw.x, 0, LOT - w),
-    z: clampInt(raw.z, 0, LOT - d),
-    y: clampInt(raw.y, 0, TALL - h),
+    shape: finalShape,
+    x: clampStep(raw.x, 0, dims.lotW - w, step),
+    z: clampStep(raw.z, 0, dims.lotD - d, step),
+    y: clampStep(raw.y, 0, dims.tall - h, step),
     w,
     d,
     h,
@@ -152,12 +224,19 @@ export function cleanPart(raw, { model = null, made = null } = {}) {
     ...(wanted || {}),
     ...(turn ? { turn } : {}),
     ...(points ? { points } : {}),
-    ...(pattern && (repeat > 1 || pattern === 'mirror') ? { pattern, repeat, dx: clampInt(raw.dx, -10, 10), dz: clampInt(raw.dz, -10, 10) } : {}),
+    ...(hasPattern
+      ? {
+          pattern,
+          repeat,
+          ...(pattern === 'grid' ? { repeatZ: Math.max(2, repeatZ) } : {}),
+          dx: clampStep(raw.dx, -dims.lotW, dims.lotW, step),
+          dz: clampStep(raw.dz, -dims.lotD, dims.lotD, step),
+        }
+      : {}),
   };
 }
 
-const round2 = (v) => Math.round(v * 100) / 100;
-/** A part turned `deg` more about a point on its lot (its centre carried round, and its own turn with it). */
+/** Rotate part `p` by `deg` around `(cx, cz)`. */
 function turned(p, deg, cx, cz) {
   if (!deg) return p;
   const a = (deg * Math.PI) / 180;
@@ -168,26 +247,44 @@ function turned(p, deg, cx, cz) {
   return { ...rest, x: round2(cx + nx - p.w / 2), z: round2(cz + nz - p.d / 2), ...(turn ? { turn } : {}) };
 }
 
-/** A ready-made piece laid out as solids inside its space (x, z, y, w, d, h), in its colour where it has one. */
+/** Secondary accent material for architectural macros so roofs, trim and lanterns have visual contrast. */
+function trimColor(c) {
+  const map = {
+    stone: 'slate',
+    brick: 'stone',
+    clay: 'wood',
+    wood: 'copper',
+    sand: 'clay',
+    slate: 'iron',
+    bone: 'gold',
+    paper: 'wood',
+  };
+  return map[c] || 'slate';
+}
+
+/**
+ * Compile ready-made pieces and v2 architectural macros into non-overlapping sub-step solids.
+ */
 function pieceParts(p) {
   const { x, z, y, w, d, h, color, glow } = p;
-  const at = (fx, fz, fy, fw, fd, fh, shape, c = color, g = false) => ({
+  const at = (fx, fz, fy, fw, fd, fh, shape, c = color, g = false, extra = {}) => ({
     shape,
     x: round2(x + fx * w),
     z: round2(z + fz * d),
     y: round2(y + fy * h),
-    w: round2(fw * w),
-    d: round2(fd * d),
-    h: round2(fh * h),
+    w: round2(Math.max(0.2, fw * w)),
+    d: round2(Math.max(0.2, fd * d)),
+    h: round2(Math.max(0.2, fh * h)),
     color: c,
     glow: g,
+    ...extra,
   });
-  // a creature's part, which the page knows by its role; in the colour it was given, or the one it usually has
   const own = (fallback) => (color === 'stone' ? fallback : color);
   const part = (role, q) => ({ ...q, role });
+  const trim = trimColor(color);
+
   switch (p.shape) {
     case 'eye':
-      // white, a dark pupil looking out a little high, and a glint
       return [
         part('eye', at(0, 0, 0, 1, 0.6, 1, 'ball', 'paper')),
         part('eye', at(0.2, 0.4, 0.22, 0.6, 0.6, 0.62, 'ball', own('night'))),
@@ -206,7 +303,11 @@ function pieceParts(p) {
     case 'tree':
       return [at(0.375, 0.375, 0, 0.25, 0.25, 0.4, 'cylinder', 'bark'), at(0, 0, 0.4, 1, 1, 0.6, 'ball', color === 'stone' ? 'leaf' : color, glow)];
     case 'pine':
-      return [at(0.4, 0.4, 0, 0.2, 0.2, 0.25, 'cylinder', 'bark'), at(0, 0, 0.25, 1, 1, 0.42, 'cone', color === 'stone' ? 'leaf' : color), at(0.15, 0.15, 0.67, 0.7, 0.7, 0.33, 'cone', color === 'stone' ? 'leaf' : color)];
+      return [
+        at(0.4, 0.4, 0, 0.2, 0.2, 0.25, 'cylinder', 'bark'),
+        at(0, 0, 0.25, 1, 1, 0.42, 'cone', color === 'stone' ? 'leaf' : color),
+        at(0.15, 0.15, 0.67, 0.7, 0.7, 0.33, 'cone', color === 'stone' ? 'leaf' : color),
+      ];
     case 'column':
       return [at(0, 0, 0, 1, 1, 0.08, 'block'), at(0.2, 0.2, 0.08, 0.6, 0.6, 0.84, 'cylinder'), at(0, 0, 0.92, 1, 1, 0.08, 'block')];
     case 'lamp':
@@ -214,7 +315,17 @@ function pieceParts(p) {
     case 'door':
       return [{ ...at(0, 0, 0, 1, 1, 1, 'arch'), glow }];
     case 'window': {
-      const pane = { shape: 'block', x: round2(x + w * 0.3), w: round2(w * 0.4), y: round2(y + h * 0.45), h: round2(h * 0.35), z: z + d - 1, d: 1, color: 'glass', glow: true };
+      const pane = {
+        shape: 'block',
+        x: round2(x + w * 0.3),
+        w: round2(w * 0.4),
+        y: round2(y + h * 0.45),
+        h: round2(h * 0.35),
+        z: z + d - 1,
+        d: 1,
+        color: 'glass',
+        glow: true,
+      };
       return [{ ...at(0, 0, 0, 1, 1, 1, 'block'), glow }, pane];
     }
     case 'bench':
@@ -227,7 +338,11 @@ function pieceParts(p) {
       const out = [];
       for (let i = 0; i < n; i++) {
         const o = round2((i / (n - 1)) * (len - post));
-        out.push(along ? { shape: 'block', x: x + o, z: round2(z + d / 2 - post / 2), y, w: post, d: post, h, color, glow: false } : { shape: 'block', x: round2(x + w / 2 - post / 2), z: z + o, y, w: post, d: post, h, color, glow: false });
+        out.push(
+          along
+            ? { shape: 'block', x: x + o, z: round2(z + d / 2 - post / 2), y, w: post, d: post, h, color, glow: false }
+            : { shape: 'block', x: round2(x + w / 2 - post / 2), z: z + o, y, w: post, d: post, h, color, glow: false },
+        );
         if (i === n - 1) break;
         const gap = round2(((i + 1) / (n - 1)) * (len - post) - o - post);
         for (const fy of [0.35, 0.75]) {
@@ -237,32 +352,220 @@ function pieceParts(p) {
       }
       return out;
     }
+
+    // ---------- v2 Architectural Macros ----------
+    case 'colonnade': {
+      // Plinth + perimeter/row of classical columns + entablature lintel beam
+      const alongX = w >= d;
+      const span = alongX ? w : d;
+      const count = Math.max(3, Math.min(8, Math.round(span / 2.2)));
+      const colW = Math.min(1.2, (alongX ? d : w) * 0.65);
+      const out = [
+        at(0, 0, 0, 1, 1, 0.08, 'block', trim), // stylobate base
+        at(0, 0, 0.88, 1, 1, 0.12, 'block', trim), // entablature architrave
+      ];
+      for (let i = 0; i < count; i++) {
+        const t = count === 1 ? 0.5 : i / (count - 1);
+        const pos = t * (span - colW);
+        const cx = alongX ? x + pos : x + (w - colW) / 2;
+        const cz = alongX ? z + (d - colW) / 2 : z + pos;
+        const cy = y + h * 0.08;
+        const ch = h * 0.8;
+        out.push(
+          { shape: 'block', x: round2(cx), z: round2(cz), y: round2(cy), w: round2(colW), d: round2(colW), h: round2(ch * 0.1), color, glow: false },
+          { shape: 'cylinder', x: round2(cx + colW * 0.18), z: round2(cz + colW * 0.18), y: round2(cy + ch * 0.1), w: round2(colW * 0.64), d: round2(colW * 0.64), h: round2(ch * 0.8), color, glow: false },
+          { shape: 'block', x: round2(cx), z: round2(cz), y: round2(cy + ch * 0.9), w: round2(colW), d: round2(colW), h: round2(ch * 0.1), color, glow: false },
+        );
+      }
+      return out;
+    }
+
+    case 'courtyard': {
+      // Four perimeter walls enclosing a genuinely open central lightwell, with a front arched gatehouse & corner finials
+      const wallT = round2(Math.max(0.75, Math.min(1.5, Math.min(w, d) * 0.14)));
+      const wallH = round2(h * 0.82);
+      const finH = round2(h * 0.18);
+      const out = [
+        // Back wall (z)
+        { shape: 'block', x: round2(x), z: round2(z), y: round2(y), w: round2(w), d: wallT, h: wallH, color, glow: false },
+        // Front arched portal wall (z + d - wallT)
+        { shape: 'arch', x: round2(x), z: round2(z + d - wallT), y: round2(y), w: round2(w), d: wallT, h: wallH, color, glow: false },
+        // Left & right side walls (fitting cleanly between front and back walls)
+        { shape: 'block', x: round2(x), z: round2(z + wallT), y: round2(y), w: wallT, d: round2(Math.max(0.5, d - 2 * wallT)), h: wallH, color, glow: false },
+        { shape: 'block', x: round2(x + w - wallT), z: round2(z + wallT), y: round2(y), w: wallT, d: round2(Math.max(0.5, d - 2 * wallT)), h: wallH, color, glow: false },
+      ];
+      // Four corner turret caps / lanterns
+      for (const [cx, cz] of [
+        [x, z],
+        [x + w - wallT, z],
+        [x, z + d - wallT],
+        [x + w - wallT, z + d - wallT],
+      ]) {
+        out.push({ shape: glow ? 'ball' : 'pyramid', x: round2(cx), z: round2(cz), y: round2(y + wallH), w: wallT, d: wallT, h: finH, color: glow ? 'gold' : trim, glow });
+      }
+      return out;
+    }
+
+    case 'arcade': {
+      // Multi-bay arched gallery along the longer horizontal axis
+      const alongX = w >= d;
+      const span = alongX ? w : d;
+      const bays = Math.max(2, Math.min(6, Math.round(span / 3)));
+      const bayW = span / bays;
+      const out = [];
+      for (let i = 0; i < bays; i++) {
+        out.push(
+          alongX
+            ? { shape: 'arch', x: round2(x + i * bayW), z: round2(z), y: round2(y), w: round2(bayW), d: round2(d), h: round2(h * 0.88), color, glow: false }
+            : { shape: 'arch', x: round2(x), z: round2(z + i * bayW), y: round2(y), w: round2(w), d: round2(bayW), h: round2(h * 0.88), color, glow: false, turn: 90 },
+        );
+      }
+      out.push(at(0, 0, 0.88, 1, 1, 0.12, 'block', trim));
+      return out;
+    }
+
+    case 'bridge': {
+      // Vaulted stone/wood arch bridge with approach deck, twin low parapets, and four corner beacons
+      const alongX = w >= d;
+      const archH = round2(h * 0.62);
+      const deckH = round2(Math.max(0.4, h * 0.12));
+      const paraH = round2(Math.max(0.4, h * 0.14));
+      const paraT = round2(Math.max(0.35, (alongX ? d : w) * 0.12));
+      const lampH = round2(Math.max(0.5, h * 0.12));
+      const out = [
+        // Hollow barrel vault underneath (turned so the water/avenue flows perpendicular to the bridge span!)
+        {
+          shape: 'vault',
+          x: round2(x),
+          z: round2(z),
+          y: round2(y),
+          w: round2(w),
+          d: round2(d),
+          h: archH,
+          color,
+          glow: false,
+          ...(alongX ? {} : { turn: 90 }),
+        },
+        // Bridge deck
+        { shape: 'block', x: round2(x), z: round2(z), y: round2(y + archH), w: round2(w), d: round2(d), h: deckH, color: trim, glow: false },
+      ];
+      if (alongX) {
+        out.push(
+          { shape: 'block', x: round2(x), z: round2(z), y: round2(y + archH + deckH), w: round2(w), d: paraT, h: paraH, color, glow: false },
+          { shape: 'block', x: round2(x), z: round2(z + d - paraT), y: round2(y + archH + deckH), w: round2(w), d: paraT, h: paraH, color, glow: false },
+        );
+      } else {
+        out.push(
+          { shape: 'block', x: round2(x), z: round2(z), y: round2(y + archH + deckH), w: paraT, d: round2(d), h: paraH, color, glow: false },
+          { shape: 'block', x: round2(x + w - paraT), z: round2(z), y: round2(y + archH + deckH), w: paraT, d: round2(d), h: paraH, color, glow: false },
+        );
+      }
+      if (glow) {
+        const ly = round2(y + archH + deckH + paraH);
+        for (const [lx, lz] of [
+          [x, z],
+          [x + w - paraT, z],
+          [x, z + d - paraT],
+          [x + w - paraT, z + d - paraT],
+        ]) {
+          out.push({ shape: 'ball', x: round2(lx), z: round2(lz), y: ly, w: paraT, d: paraT, h: lampH, color: 'gold', glow: true });
+        }
+      }
+      return out;
+    }
+
+    case 'pavilion': {
+      // Stepped plinth + 4 corner columns + hollow dome cupola + central suspended lantern
+      const baseH = round2(h * 0.12);
+      const colH = round2(h * 0.48);
+      const domeH = round2(h * 0.4);
+      const colW = round2(Math.max(0.6, Math.min(w, d) * 0.14));
+      const inset = round2(Math.min(w, d) * 0.08);
+      const out = [at(0, 0, 0, 1, 1, 0.12, 'block', trim)];
+      for (const [cx, cz] of [
+        [x + inset, z + inset],
+        [x + w - inset - colW, z + inset],
+        [x + inset, z + d - inset - colW],
+        [x + w - inset - colW, z + d - inset - colW],
+      ]) {
+        out.push({ shape: 'cylinder', x: round2(cx), z: round2(cz), y: round2(y + baseH), w: colW, d: colW, h: colH, color, glow: false });
+      }
+      out.push({ shape: 'dome', x: round2(x + inset * 0.5), z: round2(z + inset * 0.5), y: round2(y + baseH + colH), w: round2(w - inset), d: round2(d - inset), h: domeH, color: trim, glow: false });
+      if (glow) {
+        out.push({
+          shape: 'ball',
+          x: round2(x + w * 0.42),
+          z: round2(z + d * 0.42),
+          y: round2(y + baseH + colH * 0.55),
+          w: round2(w * 0.16),
+          d: round2(d * 0.16),
+          h: round2(h * 0.14),
+          color: 'gold',
+          glow: true,
+        });
+      }
+      return out;
+    }
+
+    case 'tier_tower': {
+      // Three-stage setback tower + arched base portal + lit upper observatory window + steeple/dome crown
+      const h1 = round2(h * 0.36);
+      const h2 = round2(h * 0.28);
+      const h3 = round2(h * 0.18);
+      const h4 = round2(h - h1 - h2 - h3);
+      return [
+        // Stage 1 base with arched portal
+        { shape: 'block', x: round2(x), z: round2(z), y: round2(y), w: round2(w), d: round2(d), h: h1, color, glow: false },
+        // Front doorway inlay (1-step thin flush face)
+        { shape: 'block', x: round2(x + w * 0.38), z: round2(z + d - 1), y: round2(y), w: round2(Math.max(1, w * 0.24)), d: 1, h: round2(Math.max(1, h1 * 0.55)), color: 'wood', glow: false },
+        // Stage 2 setback
+        { shape: 'block', x: round2(x + w * 0.12), z: round2(z + d * 0.12), y: round2(y + h1), w: round2(w * 0.76), d: round2(d * 0.76), h: h2, color, glow: false },
+        // Stage 3 belfry / lantern drum
+        { shape: 'cylinder', x: round2(x + w * 0.22), z: round2(z + d * 0.22), y: round2(y + h1 + h2), w: round2(w * 0.56), d: round2(d * 0.56), h: h3, color: glow ? 'gold' : trim, glow },
+        // Stage 4 steeple crown
+        { shape: 'steeple', x: round2(x + w * 0.24), z: round2(z + d * 0.24), y: round2(y + h1 + h2 + h3), w: round2(w * 0.52), d: round2(d * 0.52), h: h4, color: trim, glow: false },
+      ];
+    }
+
     default:
       return null;
   }
 }
 
 /**
- * What one part it wrote stands as: a piece laid out as its solids, turned as it said, and repeated in its pattern
- * (along a row by dx, dz steps; in a ring round the middle of its lot; or once more, mirrored left to right). Copies
- * that would leave the lot are left out.
+ * Expand one clean part (piece, macro, rotation, and row/ring/mirror/grid pattern) within canvas bounds `(lotW, lotD)`.
  */
-export function expand(p) {
-  const { pattern, repeat, dx, dz, ...one } = p;
+export function expand(p, { lotW = LOT, lotD = LOT } = {}) {
+  const { pattern, repeat, repeatZ, dx, dz, ...one } = p;
   const pieces = PIECES.includes(one.shape) || FEATURES.includes(one.shape) ? pieceParts(one) : null;
   const cx = one.x + one.w / 2;
   const cz = one.z + one.d / 2;
   const group = pieces ? pieces.map((q) => turned(q, one.turn || 0, cx, cz)) : [one];
   const copies = [group];
-  if (pattern === 'row') for (let i = 1; i < repeat; i++) copies.push(group.map((q) => ({ ...q, x: round2(q.x + dx * i), z: round2(q.z + dz * i) })));
-  if (pattern === 'ring') for (let i = 1; i < repeat; i++) copies.push(group.map((q) => turned(q, (360 * i) / repeat, LOT / 2, LOT / 2)));
-  if (pattern === 'mirror')
-    copies.push(group.map((q) => {
-      const { turn, ...rest } = q;
-      const back = turn ? (360 - turn) % 360 : 0;
-      return { ...rest, x: round2(LOT - q.x - q.w), ...(back ? { turn: back } : {}) };
-    }));
-  return copies.flat().filter((q) => q.x >= -0.01 && q.z >= -0.01 && q.x + q.w <= LOT + 0.01 && q.z + q.d <= LOT + 0.01);
+  if (pattern === 'row') {
+    for (let i = 1; i < repeat; i++) copies.push(group.map((q) => ({ ...q, x: round2(q.x + dx * i), z: round2(q.z + dz * i) })));
+  } else if (pattern === 'grid') {
+    const rz = Math.max(2, repeatZ || 2);
+    const stepX = dx || one.w * 1.5;
+    const stepZ = dz || one.d * 1.5;
+    for (let ix = 0; ix < repeat; ix++) {
+      for (let iz = 0; iz < rz; iz++) {
+        if (ix === 0 && iz === 0) continue;
+        copies.push(group.map((q) => ({ ...q, x: round2(q.x + stepX * ix), z: round2(q.z + stepZ * iz) })));
+      }
+    }
+  } else if (pattern === 'ring') {
+    for (let i = 1; i < repeat; i++) copies.push(group.map((q) => turned(q, (360 * i) / repeat, lotW / 2, lotD / 2)));
+  } else if (pattern === 'mirror') {
+    copies.push(
+      group.map((q) => {
+        const { turn, ...rest } = q;
+        const back = turn ? (360 - turn) % 360 : 0;
+        return { ...rest, x: round2(lotW - q.x - q.w), ...(back ? { turn: back } : {}) };
+      }),
+    );
+  }
+  return copies.flat().filter((q) => q.x >= -0.01 && q.z >= -0.01 && q.x + q.w <= lotW + 0.01 && q.z + q.d <= lotD + 0.01);
 }
 
 const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.z < b.z + b.d && b.z < a.z + a.d;
@@ -270,46 +573,93 @@ const shares = (a, b) => overlap(a, b) && a.y < b.y + b.h && b.y < a.y + a.h;
 const size = (p) => p.w * p.d * p.h;
 
 /**
- * The face of block `q` that a part one step thin is set flush into (a window in a wall, a door, a pool in a floor), as
- * [axis, -1 | 1] pointing out of it; null if it is not set into it. The page draws such a part a hair proud of its face.
+ * Flush inlay into a block wall/floor (windows, doors, pools, relief friezes up to 1 step thin).
  */
 export function inlay(p, q) {
   if (p === q || q.shape !== 'block' || p.turn || q.turn || size(p) >= size(q) || !shares(p, q)) return null;
-  if (p.d === 1 && p.z === q.z) return ['z', -1];
-  if (p.d === 1 && p.z + 1 === q.z + q.d) return ['z', 1];
-  if (p.w === 1 && p.x === q.x) return ['x', -1];
-  if (p.w === 1 && p.x + 1 === q.x + q.w) return ['x', 1];
-  if (p.h === 1 && p.y + 1 === q.y + q.h) return ['y', 1];
+  if (p.d <= 1 && Math.abs(p.z - q.z) < 1e-4) return ['z', -1];
+  if (p.d <= 1 && Math.abs(p.z + p.d - (q.z + q.d)) < 1e-4) return ['z', 1];
+  if (p.w <= 1 && Math.abs(p.x - q.x) < 1e-4) return ['x', -1];
+  if (p.w <= 1 && Math.abs(p.x + p.w - (q.x + q.w)) < 1e-4) return ['x', 1];
+  if (p.h <= 1 && Math.abs(p.y + p.h - (q.y + q.h)) < 1e-4) return ['y', 1];
   return null;
 }
 
-/** A narrower part rising up out of a wider one, as a chimney comes up through its roof or a mast through a deck. */
+/** A narrower part rising up out of a wider one, as a chimney comes up through its roof or a spire through a drum. */
 const through = (p, q) =>
   p.y > q.y && p.y + p.h > q.y + q.h && p.w < q.w && p.d < q.d && p.x >= q.x && p.z >= q.z && p.x + p.w <= q.x + q.w && p.z + p.d <= q.z + q.d;
 
 /**
- * Two parts that would be in the same space: solids do not pass through each other, unless one is set into the other,
- * or is a creature's part (an eye sits in its head, a wing against its side).
+ * True hollow-interior / portal-opening clearance:
+ * Allows stairs, statues, walkways, lanterns, fountains, or nested structures to stand *inside* an arch, barrel vault,
+ * hollow tube cloister, torus ring, or under a dome canopy without being treated as solid AABB collisions!
  */
-const collide = (p, q) => shares(p, q) && !p.role && !q.role && !inlay(p, q) && !inlay(q, p) && !through(p, q) && !through(q, p);
+export function interiorVoid(container, inner) {
+  if (!HOLLOW_SHAPES.includes(container.shape) || size(inner) >= size(container)) return false;
+  const rot90 = Math.round(((container.turn || 0) % 180) / 90) === 1;
+  if (container.shape === 'arch' || container.shape === 'vault') {
+    const marginFrac = container.shape === 'vault' ? 0.16 : 0.24;
+    const heightFrac = 0.78;
+    const topOk = inner.y >= container.y - 0.01 && inner.y + inner.h <= container.y + container.h * heightFrac + 0.01;
+    if (!topOk) return false;
+    if (!rot90) {
+      return inner.x >= container.x + container.w * marginFrac - 0.01 && inner.x + inner.w <= container.x + container.w * (1 - marginFrac) + 0.01;
+    }
+    return inner.z >= container.z + container.d * marginFrac - 0.01 && inner.z + inner.d <= container.z + container.d * (1 - marginFrac) + 0.01;
+  }
+  if (container.shape === 'tube' || container.shape === 'ring') {
+    const m = container.shape === 'tube' ? 0.23 : 0.3;
+    return (
+      inner.x >= container.x + container.w * m - 0.01 &&
+      inner.x + inner.w <= container.x + container.w * (1 - m) + 0.01 &&
+      inner.z >= container.z + container.d * m - 0.01 &&
+      inner.z + inner.d <= container.z + container.d * (1 - m) + 0.01
+    );
+  }
+  if (container.shape === 'dome') {
+    const m = 0.16;
+    return (
+      inner.y >= container.y - 0.01 &&
+      inner.y + inner.h <= container.y + container.h * 0.68 + 0.01 &&
+      inner.x >= container.x + container.w * m - 0.01 &&
+      inner.x + inner.w <= container.x + container.w * (1 - m) + 0.01 &&
+      inner.z >= container.z + container.d * m - 0.01 &&
+      inner.z + inner.d <= container.z + container.d * (1 - m) + 0.01
+    );
+  }
+  return false;
+}
 
-const fits = (p) => p.x >= 0 && p.z >= 0 && p.x + p.w <= LOT && p.z + p.d <= LOT && p.y + p.h <= TALL;
+/** Does this structure contain a ground-level walkthrough arch or vault portal? (Used by pathfinding in route.js) */
+export function hasWalkthroughPortal(form) {
+  return Boolean(form?.parts?.some((p) => (p.shape === 'arch' || p.shape === 'vault') && p.y <= 0.5 && p.w >= 4 && p.h >= 3));
+}
 
-/**
- * Where a part can stand among those already standing: where it was put, if nothing is there; otherwise the nearest
- * place it fits inside its lot, a few moves away (onto what it ran into, or beside it, or both: up onto a step, then
- * along a wall). A borrowed model, which only keeps to the space it is given, may have that space narrowed at the edge
- * of its lot. Null if there is no such place.
- */
-function room(p, standing) {
+const collide = (p, q) =>
+  shares(p, q) &&
+  !p.role &&
+  !q.role &&
+  !inlay(p, q) &&
+  !inlay(q, p) &&
+  !through(p, q) &&
+  !through(q, p) &&
+  !interiorVoid(p, q) &&
+  !interiorVoid(q, p);
+
+const makeFits = ({ lotW = LOT, lotD = LOT, tall = TALL } = {}) => (p) =>
+  p.x >= -1e-4 && p.z >= -1e-4 && p.x + p.w <= lotW + 1e-4 && p.z + p.d <= lotD + 1e-4 && p.y + p.h <= tall + 1e-4;
+
+function room(p, standing, bounds = {}) {
+  const { lotW = LOT, lotD = LOT } = bounds;
+  const fits = makeFits(bounds);
   const hit = (s) => standing.filter((q) => collide(s, q));
   if (!hit(p).length) return p;
   const cost = (s) => Math.abs(s.x - p.x) + Math.abs(s.z - p.z) + (s.y - p.y) + (p.w - s.w) + (p.d - s.d);
   const inside = (s) => {
     if (!isMesh(p.shape)) return s;
-    const w = Math.min(s.w, LOT - Math.max(0, s.x)) - Math.max(0, -s.x);
-    const d = Math.min(s.d, LOT - Math.max(0, s.z)) - Math.max(0, -s.z);
-    return w < 1 || d < 1 ? s : { ...s, x: Math.max(0, s.x), z: Math.max(0, s.z), w, d };
+    const w = round2(Math.min(s.w, lotW - Math.max(0, s.x)) - Math.max(0, -s.x));
+    const d = round2(Math.min(s.d, lotD - Math.max(0, s.z)) - Math.max(0, -s.z));
+    return w < 0.25 || d < 0.25 ? s : { ...s, x: Math.max(0, s.x), z: Math.max(0, s.z), w, d };
   };
   const seen = new Set();
   let best = null;
@@ -318,7 +668,13 @@ function room(p, standing) {
     const next = [];
     for (const s of tries) {
       for (const q of hit(s)) {
-        for (const t of [{ ...s, y: q.y + q.h }, { ...s, x: q.x - s.w }, { ...s, x: q.x + q.w }, { ...s, z: q.z - s.d }, { ...s, z: q.z + q.d }].map(inside)) {
+        for (const t of [
+          { ...s, y: round2(q.y + q.h) },
+          { ...s, x: round2(q.x - s.w) },
+          { ...s, x: round2(q.x + q.w) },
+          { ...s, z: round2(q.z - s.d) },
+          { ...s, z: round2(q.z + q.d) },
+        ].map(inside)) {
           const key = `${t.x},${t.z},${t.y},${t.w},${t.d}`;
           if (seen.has(key) || !fits(t)) continue;
           seen.add(key);
@@ -331,40 +687,24 @@ function room(p, standing) {
     tries = next;
   }
   if (best) return best;
-  let up = p; // failing all that, straight up onto whatever is in its way
-  for (let h; (h = hit(up)).length; ) up = { ...up, y: Math.max(...h.map((q) => q.y + q.h)) };
+  let up = p;
+  for (let h; (h = hit(up)).length; ) up = { ...up, y: round2(Math.max(...h.map((q) => q.y + q.h))) };
   return fits(up) ? up : null;
 }
 
-/** What keeps a part up: something under it, something it is fixed to the side of, or something it is set into. */
-const holds = (q, p) =>
-  (overlap(p, q) && q.y + q.h === p.y) ||
-  shares(p, q) ||
-  (p.y < q.y + q.h &&
-    q.y < p.y + p.h &&
-    (((p.x + p.w === q.x || q.x + q.w === p.x) && p.z < q.z + q.d && q.z < p.z + p.d) ||
-      ((p.z + p.d === q.z || q.z + q.d === p.z) && p.x < q.x + q.w && q.x < p.x + p.w)));
+/** What keeps a part up: something under it (excluding a hollow void above open air!), fixed to a side wall, or set into it. */
+const holds = (q, p) => {
+  if (interiorVoid(q, p)) return false;
+  return (
+    (overlap(p, q) && Math.abs(q.y + q.h - p.y) < 1e-4) ||
+    shares(p, q) ||
+    (p.y < q.y + q.h &&
+      q.y < p.y + p.h &&
+      (((Math.abs(p.x + p.w - q.x) < 1e-4 || Math.abs(q.x + q.w - p.x) < 1e-4) && p.z < q.z + q.d && q.z < p.z + p.d) ||
+        ((Math.abs(p.z + p.d - q.z) < 1e-4 || Math.abs(q.z + q.d - p.z) < 1e-4) && p.x < q.x + q.w && q.x < p.x + p.w)))
+  );
+};
 
-/**
- * Its parts stood up in the world, from the ground up (the bigger first, where two start at the same height). They are
- * solid: the parts that fit where they were put stand first, then each one put where another already is moves to the
- * nearest place it fits (a box given inside a roof goes on top of it), and one with nowhere to fit is left out. Parts
- * that hang in the air, held by nothing, come down onto whatever is under them, or the ground: a roof given too high
- * lands on its walls. One that glows may float (a lantern). Returns the parts that stand, as new objects, in the order
- * they were given.
- */
-export function settle(parts) {
-  // A turned part stands by the square-on box around it; wherever that box is moved to, the part goes with it.
-  const boxes = parts.map(footprint);
-  const kept = standUp(boxes);
-  return kept.map(({ box, i }) => {
-    const p = parts[i];
-    if (!p.turn) return box;
-    return { ...p, x: round2(p.x + box.x - boxes[i].x), z: round2(p.z + box.z - boxes[i].z), y: box.y };
-  });
-}
-
-/** The square-on box a part takes up on its lot: itself, unless it is turned. */
 function footprint(p) {
   if (!p.turn) return p;
   const a = (p.turn * Math.PI) / 180;
@@ -374,78 +714,217 @@ function footprint(p) {
   return { ...p, x: round2(p.x + p.w / 2 - w / 2), z: round2(p.z + p.d / 2 - d / 2), w, d };
 }
 
-function standUp(parts) {
-  const standing = [];
+/**
+ * Settle parts with full diagnostic tracking (`settleWithReport`) so callers can inspect every collision, roof ejection,
+ * gravity drop, or out-of-room omission.
+ */
+export function settleWithReport(parts, bounds = {}) {
+  const boxes = parts.map(footprint);
+  const standingList = [];
   const kept = [];
-  const stand = (p, i) => {
-    if (!p.glow && p.y > 0 && !standing.some((q) => holds(q, p))) {
-      p.y = Math.max(0, ...standing.filter((q) => overlap(p, q) && q.y + q.h <= p.y).map((q) => q.y + q.h));
+  const displaced = [];
+  const dropped = [];
+  const grounded = [];
+
+  const stand = (p, i, original, collidedWith = null) => {
+    const beforeGravityY = p.y;
+    if (!p.glow && p.y > 0 && !standingList.some((q) => holds(q, p))) {
+      const under = standingList.filter((q) => !interiorVoid(q, p) && overlap(p, q) && q.y + q.h <= p.y + 1e-4);
+      p.y = round2(Math.max(0, ...under.map((q) => q.y + q.h)));
+      if (Math.abs(p.y - beforeGravityY) > 1e-3) {
+        grounded.push({ index: i, shape: parts[i].shape, fromY: beforeGravityY, toY: p.y });
+      }
     }
-    standing.push(p);
+    if (collidedWith) {
+      const dy = round2(p.y - original.y);
+      displaced.push({
+        index: i,
+        shape: parts[i].shape,
+        requested: [original.x, original.y, original.z],
+        actual: [p.x, p.y, p.z],
+        delta: [round2(p.x - original.x), dy, round2(p.z - original.z)],
+        roofEjected: dy >= 1.5,
+        collidedWith: collidedWith.shape,
+      });
+    }
+    standingList.push(p);
     kept[i] = { box: p, i };
   };
-  const order = parts.map((p, i) => [p, i]).sort(([a, i], [b, j]) => a.y - b.y || size(b) - size(a) || i - j);
+
+  const order = boxes.map((p, i) => [p, i]).sort(([a, i], [b, j]) => a.y - b.y || size(b) - size(a) || i - j);
   const moved = [];
   for (const [given, i] of order) {
-    if (standing.some((q) => collide(given, q))) moved.push([given, i]);
-    else stand({ ...given }, i);
+    const blocker = standingList.find((q) => collide(given, q));
+    if (blocker) moved.push([given, i, blocker]);
+    else stand({ ...given }, i, given, null);
   }
-  for (const [given, i] of moved) {
-    const p = room({ ...given }, standing);
-    if (p) stand(p, i);
+  for (const [given, i, blocker] of moved) {
+    const placed = room({ ...given }, standingList, bounds);
+    if (placed) stand(placed, i, given, blocker);
+    else dropped.push({ index: i, shape: parts[i].shape, requested: [given.x, given.y, given.z], collidedWith: blocker.shape });
   }
-  return kept.filter(Boolean);
+
+  const finalParts = kept.filter(Boolean).map(({ box, i }) => {
+    const p = parts[i];
+    if (!p.turn) return box;
+    return { ...p, x: round2(p.x + box.x - boxes[i].x), z: round2(p.z + box.z - boxes[i].z), y: box.y };
+  });
+
+  return { parts: finalParts, displaced, dropped, grounded };
+}
+
+export function settle(parts, bounds = {}) {
+  return settleWithReport(parts, bounds).parts;
+}
+
+export const standing = (form) => {
+  if (!form?.parts?.length || form.solid) return form;
+  const dims = canvasDims({ span: form.span });
+  return { ...form, parts: settle(form.parts, dims), solid: true };
+};
+
+/** Compute structural & aesthetic geometry metrics for closed-loop spatial compiler feedback. */
+export function evaluateFormMetrics(form, report = null, opts = {}) {
+  if (!form?.parts?.length) return null;
+  const dims = canvasDims({ span: form.span || opts.span });
+  const parts = form.parts;
+  const shapes = new Set(parts.map((p) => p.shape));
+  const hollowCount = parts.filter((p) => HOLLOW_SHAPES.includes(p.shape)).length;
+  const glowCount = parts.filter((p) => p.glow).length;
+  const maxH = Math.max(...parts.map((p) => p.y + p.h));
+
+  // Sample 2D lot footprint coverage on a 20x20 grid
+  let covered = 0;
+  const GX = 20;
+  const GZ = 20;
+  for (let ix = 0; ix < GX; ix++) {
+    for (let iz = 0; iz < GZ; iz++) {
+      const px = ((ix + 0.5) / GX) * dims.lotW;
+      const pz = ((iz + 0.5) / GZ) * dims.lotD;
+      if (parts.some((p) => px >= p.x && px <= p.x + p.w && pz >= p.z && pz <= p.z + p.d)) covered++;
+    }
+  }
+  const footprintRatio = round2(covered / (GX * GZ));
+
+  // Bilateral X-axis & Z-axis symmetry score in [0, 1]
+  const symAxis = (axis) => {
+    let matches = 0;
+    for (const p of parts) {
+      const mx = axis === 'x' ? dims.lotW - (p.x + p.w) : p.x;
+      const mz = axis === 'z' ? dims.lotD - (p.z + p.d) : p.z;
+      const hit = parts.some(
+        (q) => q.shape === p.shape && Math.abs(q.y - p.y) <= 0.6 && Math.abs(q.h - p.h) <= 0.6 && Math.abs(q.x - mx) <= 0.8 && Math.abs(q.z - mz) <= 0.8,
+      );
+      if (hit) matches++;
+    }
+    return matches / parts.length;
+  };
+  const symmetryScore = round2(Math.max(symAxis('x'), symAxis('z')));
+  const roofEjections = report ? report.displaced.filter((d) => d.roofEjected).length : 0;
+  const droppedCount = report ? report.dropped.length : 0;
+
+  // Composite architectural coherence score [0..1] (penalizes accidental roof ejections & degenerate 1-box piles)
+  const richness = Math.min(1, parts.length / 10) * 0.3 + Math.min(1, shapes.size / 4) * 0.25 + symmetryScore * 0.25 + (hollowCount > 0 ? 0.12 : 0) + (glowCount > 0 ? 0.08 : 0);
+  const penalty = Math.min(0.65, roofEjections * 0.14 + droppedCount * 0.1);
+  const structuralScore = round2(Math.max(0, Math.min(1, richness - penalty)));
+
+  return {
+    solidCount: parts.length,
+    shapeVariety: shapes.size,
+    hollowCount,
+    glowCount,
+    footprintRatio,
+    maxHeightSteps: round2(maxH),
+    symmetryScore,
+    roofEjectionCount: roofEjections,
+    droppedCount,
+    structuralScore,
+  };
 }
 
 /**
- * A shape as it would stand now that its parts are solid. Shapes kept from before they were (`solid` unset) are shown
- * as they were built; when it reshapes one, it is shown this, so what it builds on stands. What was kept is unchanged.
+ * Compile an LLM answer into `{ form, diagnostics }` with closed-loop compiler feedback.
  */
-export const standing = (form) => (!form?.parts?.length || form.solid ? form : { ...form, parts: settle(form.parts), solid: true });
-
-/** A shape from what it answered (JSON text or already parsed), or null if nothing in it can stand. */
-export function readForm(answer, { model = null, made = null } = {}) {
+export function compileForm(answer, opts = {}) {
   let raw = answer;
   if (typeof raw === 'string') {
+    const i0 = raw.indexOf('{');
+    const i1 = raw.lastIndexOf('}');
+    if (i0 < 0 || i1 <= i0) return { form: null, diagnostics: { validJson: false, error: 'no JSON object found' } };
     try {
-      raw = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
+      raw = JSON.parse(raw.slice(i0, i1 + 1));
     } catch {
-      return null;
+      return { form: null, diagnostics: { validJson: false, error: 'invalid JSON syntax' } };
     }
   }
+  const inferredSpan = opts.span || (Array.isArray(raw?.span) ? normalizeSpan(raw.span) : [1, 1]);
+  const inferredFine = Boolean(opts.fine || opts.v2 || raw?.fine === true || raw?.version === 2 || inferredSpan[0] > 1 || inferredSpan[1] > 1);
+  const dims = canvasDims({ ...opts, span: inferredSpan, fine: inferredFine });
+
   const seen = new Set();
   const written = [];
+  const macrosUsed = [];
   let lent = 0;
   let asked = 0;
   for (const p of Array.isArray(raw?.parts) ? raw.parts : []) {
-    if (p?.shape === MADE && asked >= MAX_MADE) continue; // asked of the maker only when it will be used
-    const c = cleanPart(p, { model, made });
+    if (p?.shape === MADE && asked >= dims.maxMade) continue;
+    const c = cleanPart(p, { model: opts.model || null, made: opts.made || null, span: dims.span, fine: dims.fine, tall: dims.tall });
     const key = c && JSON.stringify(c);
     if (!c || seen.has(key)) continue;
-    if (c.shape === MODEL && ++lent > MAX_BORROWED) continue; // mostly its own work
+    if (c.shape === MODEL && ++lent > dims.maxBorrowed) continue;
     if (c.shape === MADE) asked++;
+    if (MACROS.includes(c.shape)) macrosUsed.push(c.shape);
     seen.add(key);
     written.push(c);
-    if (written.length >= MAX_PARTS) break;
+    if (written.length >= dims.maxParts) break;
   }
-  const kept = settle(written.flatMap(expand).slice(0, MAX_SOLIDS));
-  return kept.length ? { parts: kept, solid: true } : null;
+  const expanded = written.flatMap((p) => expand(p, dims)).slice(0, dims.maxSolids);
+  const report = settleWithReport(expanded, dims);
+  if (!report.parts.length) {
+    return { form: null, diagnostics: { validJson: true, error: 'no standing parts after compilation', displaced: [], dropped: report.dropped, grounded: [] } };
+  }
+  const hasMultiSpan = dims.span[0] > 1 || dims.span[1] > 1;
+  const form = {
+    parts: report.parts,
+    solid: true,
+    ...(hasMultiSpan ? { span: dims.span } : {}),
+  };
+  const metrics = evaluateFormMetrics(form, report, dims);
+  return {
+    form,
+    diagnostics: {
+      validJson: true,
+      span: dims.span,
+      fine: dims.fine,
+      macrosUsed,
+      displaced: report.displaced,
+      dropped: report.dropped,
+      grounded: report.grounded,
+      metrics,
+    },
+  };
 }
 
-/** The parts it has finished writing so far, while the rest of its answer is still arriving (for watching it build). */
-export function partialParts(text) {
+/** Legacy-compatible entry point returning `{ parts, solid }` or `null`. */
+export function readForm(answer, opts = {}) {
+  return compileForm(answer, opts).form;
+}
+
+/** Streamed partial parts preview while tokens are arriving. */
+export function partialParts(text, opts = {}) {
+  const dims = canvasDims(opts);
   const parts = [];
   for (const m of String(text || '').matchAll(/\{[^{}]*\}/g)) {
     try {
-      const c = cleanPart(JSON.parse(m[0]));
-      if (c) parts.push(...expand(c));
+      const c = cleanPart(JSON.parse(m[0]), dims);
+      if (c) parts.push(...expand(c, dims));
     } catch {
-      // not finished yet
+      // incomplete JSON fragment
     }
-    if (parts.length >= MAX_SOLIDS) break;
+    if (parts.length >= dims.maxSolids) break;
   }
-  return settle(parts.slice(0, MAX_SOLIDS));
+  return settle(parts.slice(0, dims.maxSolids), dims);
 }
 
-/** How tall a shape stands, in tiles. */
+/** How tall a shape stands, in lot-width units (1.0 == 10 steps). */
 export const formHeight = (form) => (form?.parts?.length ? Math.max(...form.parts.map((p) => p.y + p.h)) / LOT : 0);

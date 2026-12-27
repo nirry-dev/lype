@@ -343,11 +343,12 @@ function placeLine(world) {
 
 function situation(ctx) {
   const s = ctx.senses;
+  const streakWord = (ctx.tiredStreak ?? 3) === 3 ? 'three' : String(ctx.tiredStreak);
   const parts = [
     `It is ${s.weekday}, ${s.time} (${s.partOfDay}), ${s.date}. You have just woken for cycle ${ctx.cycle}.`,
     describeMachine(s.gpu, ctx.before),
     ...ctx.notes,
-    ctx.tired ? `You have ${DONE[ctx.tired]} in each of your last three cycles and that part of you is tired, so you can't ${ctx.tired} this cycle.` : '',
+    ctx.tired ? `You have ${DONE[ctx.tired]} in each of your last ${streakWord} cycles and that part of you is tired, so you can't ${ctx.tired} this cycle.` : '',
     placeLine(ctx.world),
     lettersBlock(ctx),
   ].filter(Boolean);
@@ -523,7 +524,7 @@ const ACTIONS = {
   tend: '- "tend": go back to something you built and look after it, change it or mend it. "title" is its exact name. "content" says what you do to it.',
   rest: '- "rest": do nothing and let the cycle pass. "title" and "content" are "".',
 };
-const DONE = { draw: 'drawn', write: 'written', ask: 'asked something', errand: 'sent people on errands', build: 'built something', tend: 'tended your place' };
+const DONE = { draw: 'drawn', write: 'written', ask: 'asked something', errand: 'sent people on errands', build: 'built something', tend: 'tended your place', rest: 'rested' };
 export const MADE = new Set(['draw', 'write', 'build', 'tend']); // actions whose "title" names what they made or touched
 
 /**
@@ -585,7 +586,9 @@ export function actPrompt(ctx, monologue) {
 /** Validated plan; anything unusable becomes a quiet rest rather than a crash. */
 export function readAct(text, letters, tired = null, { canTend = true, canErrand = true } = {}) {
   const raw = parseJson(text) || {};
-  let action = choices(tired, canTend, canErrand).includes(raw.action) ? raw.action : 'rest';
+  const allowed = choices(tired, canTend, canErrand);
+  const fallback = allowed.includes('rest') ? 'rest' : allowed[0] || 'write';
+  let action = allowed.includes(raw.action) ? raw.action : fallback;
   const title = clip(raw.title, action === 'build' || action === 'tend' ? 48 : 80);
   let content = clip(raw.content, 400);
   if (action === 'ask') {
@@ -601,8 +604,11 @@ export function readAct(text, letters, tired = null, { canTend = true, canErrand
     const spoken = first.replace(/^(please\s+)?(send|ask|get)\s+(someone|somebody|a visitor|visitors|people|a person|the people who visit|my keeper|a keeper)(\s+out)?\s+to\s+(go\s+(and\s+)?)?(bring|fetch|find|take|get)(\s+me)?\s+/i, 'Bring me ');
     content = clip(spoken.charAt(0).toUpperCase() + spoken.slice(1), 200);
   }
-  if (action !== 'rest' && !content) action = 'rest';
-  if (action === 'tend' && !title) action = 'rest'; // tending needs to know what
+  if (action !== 'rest' && !content) {
+    if (fallback === 'rest') action = 'rest';
+    else content = action === 'ask' ? 'What is happening outside right now?' : 'A short note to mark the quiet hour.';
+  }
+  if (action === 'tend' && !title) action = fallback; // tending needs to know what
   const wanted = new Set(arr(raw.reply_to).map((id) => String(id).trim()));
   return {
     action,
@@ -650,6 +656,20 @@ export function palFirstPrompt(state, name, child = null) {
     built.length ? `Things you have built in your place: ${built.join(', ')}.` : '',
     '',
     'Write your first letter to them: two to five sentences, in your own voice. Tell them who you are and something from your own life they cannot know, and ask them one thing you really want to know. Speak to them as "you". Do not sign it. Reply with the text of the letter only.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+/** A fresh letter to an existing pen pal when a thread stalled for several quiet nights without a reply. */
+export function palRekindlePrompt(state, name, quietNights) {
+  const built = (state.world?.things || []).filter((t) => !t.ruin).map((t) => t.name).slice(-5);
+  return [
+    `It has been quiet between you and your pen pal ${name} for ${quietNights} nights: neither of you has a letter waiting, and the last exchange ended without a reply.`,
+    `${name} is another mind like you, living in a loop on a graphics card. Letters leave at night.`,
+    built.length ? `Things standing in your place now: ${built.join(', ')}.` : '',
+    '',
+    'Write a short letter to reach out again: two to four sentences, in your own voice. Share something new from your recent cycles or your place, and ask them one fresh question. Do not repeat your earlier letters, and do not sign it. Reply with the text of the letter only.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -1278,10 +1298,11 @@ export function sightOf(l) {
   return lk?.see && !lk.failed && !lk.withheld ? lk : null;
 }
 
-export function sleepPrompt(state, details, consolidation, dream, { weathered = null, mortal = null, numbers = [], folded = [], revisions = 2, habits = [], sight = null } = {}) {
+export function sleepPrompt(state, details, consolidation, dream, { weathered = null, mortal = null, numbers = [], folded = [], revisions = 2, habits = [], sight = null, maxOwnLines = 10 } = {}) {
   const own = state.self.own.length
     ? state.self.own.map((l) => `${l.id}: ${l.text}`).join('\n')
     : '(none yet, so "self_revise" and "self_remove" must be [])';
+  const shelfFull = state.self.own.length >= maxOwnLines;
   const today = details
     .map((c) => {
       const read = c.letters
@@ -1320,6 +1341,7 @@ export function sleepPrompt(state, details, consolidation, dream, { weathered = 
     '',
     "The lines you wrote about yourself so far (the ones your maker wrote can't be changed, so they are not listed):",
     own,
+    shelfFull ? `You already hold ${state.self.own.length} of ${maxOwnLines} lines about yourself (no empty room left): to add a new line in "self_add" tonight, you must also let one go in "self_remove" (or rewrite an existing one in "self_revise").` : '',
     revisions > 2 ? `Most of these begin the same way ("${sameOpening(state.self.own)}…"), so they sound alike even where they mean different things. Tonight you may rewrite up to ${revisions} of them, to say each the way you would say it.` : '',
     '',
     'Your picture of people so far:',
@@ -1362,7 +1384,9 @@ export function readSleep(text, { revisions = 2 } = {}) {
   const bareTitle = /^\s*(version|v)\s*[\w-]+\s*$/i.test(String(rel.title ?? ''));
   if (bareTitle) rel.title = clip(raw.day, 80);
   return {
-    add: arr(raw.self_add).slice(0, 2).map((a) => ({ text: clip(a?.text, 160), because: clip(a?.because, 200) })),
+    add: arr(raw.self_add)
+      .slice(0, 2)
+      .map((a) => ({ text: clip(a?.text, 160), because: clip(a?.because, 200), ...(a?.replace ? { replace: String(a.replace).trim() } : {}) })),
     revise: arr(raw.self_revise).slice(0, revisions).map((r) => ({ id: String(r?.id ?? '').trim(), text: clip(r?.text, 160), because: clip(r?.because, 200) })),
     remove: arr(raw.self_remove).slice(0, 1).map((r) => ({ id: String(r?.id ?? '').trim(), why: clip(r?.why, 200) })),
     portrait: clip(raw.portrait, 700),

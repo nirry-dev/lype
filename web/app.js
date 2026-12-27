@@ -2109,8 +2109,14 @@ async function renderStill(current) {
     return;
   }
   await app.walk.show(app.world, walkLook());
-  app.walk.lens('above');
-  app.walk.frame();
+  const inspectId = app.params.get('inspect');
+  const angle = app.params.get('angle');
+  if ((inspectId || angle) && app.walk.inspect) {
+    app.walk.inspect(inspectId, angle || 'iso_ne');
+  } else {
+    app.walk.lens('above');
+    app.walk.frame();
+  }
   await app.walk.ready();
   document.documentElement.dataset.still = 'ready';
 }

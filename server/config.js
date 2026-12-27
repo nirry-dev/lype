@@ -45,11 +45,20 @@ const DEFAULTS = {
     // Each night, before it says what its place is becoming, it may be shown a picture of it from above, as visitors
     // see it (server/sight.js). It never sees the world outside this way, only what it made; and it can say no.
     sight: true,
+    // 0 = resting never tires; > 0 = tires rest after N consecutive rest cycles (opt-in for multi-agent society runs).
+    maxRestStreak: 0,
   },
   sight: {
     // The browser that draws its place for it, with no window (Edge or Chrome); "" finds one where they install.
     browser: '',
     keep: 7, // how many nights' pictures it keeps
+  },
+  world: {
+    // Opt-in v2 architectural & spatial world engine (31x23 terraced river valley, 0.25-step precision, hollow physics,
+    // multi-lot 2x2 landmarks, river/avenue bridges, and closed-loop spatial compiler repair).
+    valley: false,
+    architectV2: false,
+    refinePasses: 1,
   },
   power: {
     // Full power (server/moments.js): between cycles its moments come one after another and it thinks aloud in each,
@@ -69,6 +78,7 @@ const DEFAULTS = {
   memory: {
     shelfSize: 12, // slots per shelf (people / world / moments)
     halfLifeCycles: 36, // a memory's weight halves every N cycles unless something brings it back
+    maxFoldHolds: 3, // max unnamed buildings carried forward into a single folded memory (prevents immortal super-blobs)
   },
   meaning: {
     // An embeddings server on the CPU (llama-server --embedding --device none: see README, Meaning). Its memories are
@@ -146,6 +156,7 @@ const DEFAULTS = {
     mode: 'open',
     open: { perNight: 3, perCycle: 2, threadMax: 0, restNights: 0 }, // per pal; threadMax 0 = no limit
     throttled: { perNight: 1, perCycle: 1, threadMax: 8, restNights: 2 },
+    rekindleNights: 6, // quiet nights before proactively reaching out on a stalled pal thread (0 = never)
   },
   mortality: {
     // Off by default. When on, it lives only as long as someone writes to it: after `fadeAfter` nights in a row without

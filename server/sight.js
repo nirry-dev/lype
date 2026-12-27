@@ -10,6 +10,24 @@ import { ROOT } from './config.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** Canonical posed camera presets for multi-angle 3D architectural inspection. */
+export const CANONICAL_VIEWS = {
+  above: { yaw: 0.6, pitch: 0.52, distScale: 1.0, label: 'town overview' },
+  iso_ne: { yaw: 0.785, pitch: 0.46, distScale: 0.45, label: 'north-east 3/4 elevation' },
+  iso_sw: { yaw: 3.927, pitch: 0.46, distScale: 0.45, label: 'south-west 3/4 elevation' },
+  front: { yaw: 0.0, pitch: 0.22, distScale: 0.38, label: 'street facade elevation' },
+  above_close: { yaw: 0.6, pitch: 1.18, distScale: 0.5, label: 'close overhead plan' },
+};
+
+/** Build a `#/place?still` snapshot URL targeting either the whole town or a specific structure from a canonical angle. */
+export function sightUrl(baseUrl, { thingId = null, angle = 'above' } = {}) {
+  const clean = String(baseUrl || '').replace(/#.*$/, '').replace(/\/?$/, '/');
+  const params = ['still'];
+  if (thingId) params.push(`inspect=${encodeURIComponent(thingId)}`);
+  if (angle && CANONICAL_VIEWS[angle]) params.push(`angle=${encodeURIComponent(angle)}`);
+  return `${clean}#/place?${params.join('&')}`;
+}
+
 /** Where a browser that can take the picture is installed (the one its keeper named first), or null. */
 export function findBrowser(named = '') {
   const env = process.env;
@@ -129,4 +147,20 @@ export async function capture({ url, browser = '', profile, width = 1280, height
     proc.kill();
     await Promise.race([new Promise((r) => proc.once('exit', r)), sleep(5000)]);
   }
+}
+
+/** Capture multiple posed camera views of a newly built or reshaped structure for multi-angle visual inspection. */
+export async function captureMultiView({ baseUrl, thingId = null, angles = ['iso_ne', 'front', 'above_close'], browser = '', profile, width = 896, height = 672, timeoutMs = 120000 }) {
+  const shots = {};
+  for (const angle of angles) {
+    shots[angle] = await capture({
+      url: sightUrl(baseUrl, { thingId, angle }),
+      browser,
+      profile,
+      width,
+      height,
+      timeoutMs,
+    });
+  }
+  return shots;
 }

@@ -3,7 +3,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { cpSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { GENESIS, SEAL_VERSION, canonical, publicSeal, sealInput } from '../web/lib/seal.js';
-import { formSchema, readForm, standing } from '../web/lib/form.js';
+import { compileForm, formSchema, readForm, standing } from '../web/lib/form.js';
+import { architectFormPrompt, needsArchitecturalRepair } from './architect.js';
 import { aroundOffer, loadCatalogue, offer } from './models.js';
 import { Maker } from './maker.js';
 import { Moments, clock } from './moments.js';
@@ -12,14 +13,14 @@ import { Recall } from './recall.js';
 import { cleanSvg } from '../web/lib/svgclean.js';
 import { sheet } from './gif.js';
 import { MAX_OPEN_ERRANDS, addErrand, decideErrand, errandReason, openErrands, photoSubject, sameAsk } from './errands.js';
-import { SHELVES, alike, consolidate, emptyMemory, fold, gist, refile, reinforce, sentences, similarity, strength, striking, understand, useMeaning, words } from './memory.js';
+import { SHELVES, alike, consolidate, emptyMemory, fold, gist, refile, reinforce, repeats, sentences, similarity, strength, striking, understand, useMeaning, words } from './memory.js';
 import * as mind from './mind.js';
 import { ruleReason, screenWithModel } from './moderation.js';
 import { PAL_MODES, fetchPalJson, palLimits, palUrlOk, readOutbox, verifyPalLetter } from './pals.js';
 import { compare, measure } from './measure.js';
 import { readSenses } from './senses.js';
 import { pad } from './store.js';
-import { CARD, addWish, answerWish, emptyWorld, findThing, foundQuarter, inheritWorld, namedThing, photoWish, placeNear, quarterSpot, remembered, untoldAnswers, weather } from './world.js';
+import { CARD, addWish, answerWish, cardOf, emptyValleyWorld, emptyWorld, findThing, foundQuarter, inheritWorld, namedThing, photoWish, placeBridge, placeLandmark, placeNear, quarterSpot, recordFootstep, remembered, untoldAnswers, upgradeWorldToValley, weather } from './world.js';
 import { capture as capturePlace, profileFor } from './sight.js';
 
 /** Everything one life is made of on disk. When it dies, these are put away together, whole, and stay replayable. */
@@ -215,7 +216,10 @@ export class Life extends EventEmitter {
   settle() {
     const s = this.state;
     s.id ??= randomBytes(9).toString('base64url'); // how other creatures address it (pen pals); never changes
-    s.world ??= emptyWorld();
+    s.world ??= this.cfg.world?.valley ? emptyValleyWorld() : emptyWorld();
+    if (this.cfg.world?.valley && (!s.world.terrain || s.world.terrain === 'flat')) {
+      upgradeWorldToValley(s.world);
+    }
     s.wishes ??= [];
     s.stats.built ??= 0;
     s.stats.tended ??= 0;
@@ -637,6 +641,7 @@ export class Life extends EventEmitter {
         if (similarity(o.text, lastSent) >= 0.6 || similarity(o.text, lastHeard) >= 0.6) mail.echo.push(o.id);
         else mail.send.push(o.id), room--;
       }
+      const rekindle = Math.max(0, Number(this.cfg.pals?.rekindleNights ?? 0));
       if (!mine.length && room) {
         this.setPhase('writing', `a first letter to ${entry.name}`);
         // The child of a pal that died, born with a line this creature wrote, is met as its child.
@@ -644,6 +649,24 @@ export class Life extends EventEmitter {
         const raw = await this.brain.complete({ kind: 'pal', system, user: mind.palFirstPrompt(s, entry.name, child), maxTokens: 300, temperature: 0.9 });
         const text = mind.clip(raw.text, 800);
         if (text && (await this.screen('reply', text)).status === 'allowed') mail.intros.push({ to: entry.id, toName: entry.name, text });
+      } else if (mine.length && room && rekindle > 0) {
+        const hasUnsent = mine.some((x) => !x.sentAt && !x.held);
+        const incoming = this.letters.filter((l) => l.pal?.id === entry.id && letterStatus(l) === 'allowed');
+        const hasUnread = incoming.some((l) => !l.readAt);
+        if (!hasUnsent && !hasUnread) {
+          const lastSentNight = Math.max(0, ...mine.filter((x) => x.sentAt).map((x) => x.night ?? 0));
+          const lastReadCycle = Math.max(0, ...incoming.filter((l) => l.readCycle).map((l) => l.readCycle));
+          const lastReadNight = lastReadCycle ? (this.nights.find((nt) => (nt.cycles?.[1] ?? 0) >= lastReadCycle)?.n ?? Math.max(0, version - 1)) : 0;
+          const quietNights = version - Math.max(lastSentNight, lastReadNight);
+          if (quietNights >= rekindle) {
+            this.setPhase('writing', `reaching out again to ${entry.name}`);
+            const raw = await this.brain.complete({ kind: 'pal', system, user: mind.palRekindlePrompt(s, entry.name, quietNights), maxTokens: 300, temperature: 0.9 });
+            const text = mind.clip(raw.text, 800);
+            if (text && similarity(text, lastSent) < 0.6 && similarity(text, lastHeard) < 0.6 && (await this.screen('reply', text)).status === 'allowed') {
+              mail.intros.push({ to: entry.id, toName: entry.name, text, rekindled: true });
+            }
+          }
+        }
       }
     }
     return mail;
@@ -659,7 +682,17 @@ export class Life extends EventEmitter {
       if (entry.restUntil == null) entry.restUntil = version + Math.max(1, lim.restNights);
       else if (version >= entry.restUntil) Object.assign(entry, { thread: 0, restUntil: null });
     }
-    for (const i of mail.intros) s.outbox.push({ id: `o${s.outbox.length + 1}`, ...i, inReplyTo: null, first: true, queuedAt: at, sentAt: null, leaving: true });
+    for (const { rekindled, ...i } of mail.intros) {
+      s.outbox.push({
+        id: `o${s.outbox.length + 1}`,
+        ...i,
+        inReplyTo: null,
+        ...(rekindled ? { rekindled: true } : { first: true }),
+        queuedAt: at,
+        sentAt: null,
+        leaving: true,
+      });
+    }
     for (const i of mail.lines) s.outbox.push({ id: `o${s.outbox.length + 1}`, kind: 'line', ...i, inReplyTo: null, queuedAt: at, sentAt: null, leaving: true });
     for (const o of s.outbox) {
       if (mail.echo.includes(o.id)) o.held = 'too close to a letter already sent or received';
@@ -746,7 +779,7 @@ export class Life extends EventEmitter {
       memory: emptyMemory(),
       people: {},
       questions: [],
-      world: inherited?.world || emptyWorld(),
+      world: inherited?.world || (this.cfg.world?.valley ? emptyValleyWorld() : emptyWorld()),
       wishes: [],
       errands: [],
       abilities: ['world', 'wishes', 'errands', ...(this.cfg.letters.photos ? ['photos', ...(this.cfg.letters.gifs ? ['gifs'] : [])] : []), 'shapes', 'body', 'more-shapes', ...(this.maker.enabled ? ['making'] : []), ...(this.moments.enabled ? ['moments', ...(this.cfg.rhythm.bring ? ['bring'] : [])] : []), ...(this.cfg.rhythm.city ? ['city', 'city-told', ...(this.cfg.rhythm.sight ? ['sight'] : [])] : [])],
@@ -928,7 +961,7 @@ export class Life extends EventEmitter {
   }
 
   /** One waking: a cycle, and a night if enough cycles have passed. Never throws. */
-  async wake(reason = 'rhythm', { force = false } = {}) {
+  async wake(reason = 'rhythm', { force = false, senses: givenSenses = null } = {}) {
     if (this.busy) return { ok: false, reason: 'It is already awake.' };
     this.busy = true;
     clearTimeout(this.timer);
@@ -937,7 +970,7 @@ export class Life extends EventEmitter {
     let holdPhase = false;
     try {
       this.setPhase('waking', reason === 'visitor' ? 'woken by hand' : '');
-      const senses = await readSenses();
+      const senses = givenSenses || (await readSenses());
       this.lastSenses = senses;
       const check = await this.courtesy(senses, force);
       if (!check.ok) {
@@ -986,9 +1019,18 @@ export class Life extends EventEmitter {
       const user = mind.foldPrompt(s, { hints, size: this.cfg.memory.shelfSize });
       const raw = await this.brain.complete({ kind: 'fold', system: mind.systemPrompt(s, this.cfg), user, maxTokens: 900, temperature: 0.4, schema: mind.FOLD_SCHEMA });
       const groups = mind.readFold(raw.text, s.memory);
+      const cap = Math.max(0, Number(this.cfg.memory?.maxFoldHolds ?? 3));
       for (const g of groups) {
         const olds = { shelves: { [g.shelf]: s.memory.shelves[g.shelf].filter((m) => g.ids.includes(m.id)) }, today: [] };
-        g.holds = s.world.things.filter((t) => remembered(t, olds)).map((t) => t.id);
+        const low = String(g.text || '').toLowerCase();
+        const named = (t) => {
+          const b = String(t.name || '').trim().toLowerCase().replace(/^(the|a|an)\s+/, '');
+          return b.length >= 4 && low.includes(b);
+        };
+        const held = s.world.things
+          .filter((t) => remembered(t, olds))
+          .sort((a, b) => Number(named(b)) - Number(named(a)) || Math.max(b.built, b.tended ?? 0) - Math.max(a.built, a.tended ?? 0));
+        g.holds = cap > 0 ? held.filter((t, i) => named(t) || i < cap).map((t) => t.id) : held.map((t) => t.id);
       }
       const folded = fold(s.memory, groups, s.cycle);
       const n = folded.reduce((k, f) => k + f.from.length, 0);
@@ -1261,10 +1303,13 @@ export class Life extends EventEmitter {
     return new Set([...seen].filter(([w, k]) => w.length > 3 && k >= records.length / 2).map(([w]) => w));
   }
 
-  /** Three cycles in a row of the same thing tires that part of it for one cycle (resting never tires). */
+  /** Three cycles in a row of the same thing tires that part of it for one cycle (resting never tires unless maxRestStreak > 0). */
   tiredOf() {
     const last = this.cycles.slice(-3).map((c) => c.action);
-    return last.length === 3 && last[0] !== 'rest' && last.every((a) => a === last[0]) ? last[0] : null;
+    if (last.length === 3 && last[0] !== 'rest' && last.every((a) => a === last[0])) return last[0];
+    const maxRest = Math.max(0, Number(this.cfg.rhythm?.maxRestStreak ?? 0));
+    if (maxRest > 0 && this.cycles.length >= maxRest && this.cycles.slice(-maxRest).every((c) => c.action === 'rest')) return 'rest';
+    return null;
   }
 
   async runCycle(senses) {
@@ -1338,7 +1383,7 @@ export class Life extends EventEmitter {
       const verdict = duplicate ? null : await this.screen('errand', plan.content);
       work = { kind: 'errand', text: plan.content, ...(duplicate ? { duplicate: true } : verdict.status !== 'allowed' ? { held: true, reason: verdict.reason } : {}) };
     } else if (plan.action === 'build') {
-      work = await this.build(plan, system, n);
+      work = await this.build(plan, system, n, ctx.tired);
     } else if (plan.action === 'tend') {
       work = await this.tend(plan, system);
     } else {
@@ -1694,9 +1739,12 @@ export class Life extends EventEmitter {
   // ---------- its place ----------
 
   /** It builds something in its place: what it is and where, then a small drawing of it, streamed as it goes. */
-  async build(plan, system, n) {
+  async build(plan, system, n, tired = null) {
     const s = this.state;
     if (namedThing(s.world, plan.title)) {
+      if (tired === 'tend') {
+        return { kind: 'building', title: plan.title, intent: plan.content, failed: true, why: 'you already built something with that name, and that part of you is tired of tending' };
+      }
       // It already has one; going back to it is tending, not a second copy.
       plan.action = 'tend';
       return this.tend(plan, system);
@@ -1708,11 +1756,22 @@ export class Life extends EventEmitter {
     const raw = await this.brain.complete({ kind: 'build', system, user: mind.buildPrompt(plan, s.world, { city, street }), maxTokens: 700, temperature: 0.7, schema: mind.buildSchema(s.world, { city, street }) });
     const { quarter, found, ...b } = mind.readBuild(raw.text, city ? { world: s.world, street } : null);
     const where = { ...(quarter ? { quarter } : {}), ...(found ? { found } : {}) };
-    const anchor = findThing(s.world, b.near) || CARD;
-    const spot = where.quarter || where.found ? quarterSpot(s.world, where.quarter || { id: null }, `${n}|${plan.title}`) : placeNear(s.world, anchor, `${n}|${plan.title}`);
+    const card = cardOf(s.world);
+    const anchor = findThing(s.world, b.near) || card;
+    const v2 = Boolean(this.cfg.world?.architectV2 || s.world?.terrain);
+    const fullText = `${plan.title} ${plan.content}`;
+    const wantsBridge = v2 && /\b(bridge|span|crossing|aqueduct|overpass)\b/i.test(fullText);
+    const wantsLandmark = v2 && !wantsBridge && b.kind === 'place' && /\b(hall|cathedral|observatory|plaza|sanctuary|pavilion|court|tower|commons|gallery)\b/i.test(fullText);
+    let spot = null;
+    if (wantsBridge) spot = placeBridge(s.world, anchor, `${n}|${plan.title}`);
+    if (!spot && wantsLandmark) spot = placeLandmark(s.world, anchor, [2, 2], `${n}|${plan.title}`);
+    if (!spot) {
+      spot = where.quarter || where.found ? quarterSpot(s.world, where.quarter || { id: null }, `${n}|${plan.title}`) : placeNear(s.world, anchor, `${n}|${plan.title}`);
+    }
     if (!spot) return { kind: 'building', title: plan.title, intent: plan.content, failed: true, why: 'there was no room left in your place' };
+    if (v2) recordFootstep(s.world, spot.x, spot.y, 2);
     const plaque = b.plaque || plan.content;
-    this.live.building = { x: spot.x, y: spot.y, name: plan.title };
+    this.live.building = { x: spot.x, y: spot.y, name: plan.title, ...(spot.span ? { span: spot.span } : {}) };
     this.emit('world', { building: this.live.building });
     this.stream('plaque', plaque);
     const drawn = await this.brain.complete({
@@ -1724,7 +1783,14 @@ export class Life extends EventEmitter {
       onToken: (t) => this.stream('sprite', t),
     });
     const { svg, shapes } = cleanSvg(drawn.text, { maxElements: 120 });
-    const form = await this.shape(system, plan.title, `${plan.content} ${plaque}`, { kind: b.kind });
+    const shaped = await this.shape(system, plan.title, `${plan.content} ${plaque}`, {
+      kind: b.kind,
+      span: spot.span || [1, 1],
+      bridge: Boolean(spot.bridge),
+      withDiagnostics: v2,
+    });
+    const form = v2 && shaped && 'form' in shaped ? shaped.form : shaped;
+    const architectDiagnostics = v2 && shaped && 'diagnostics' in shaped ? shaped.diagnostics : undefined;
     return {
       kind: 'building',
       title: plan.title,
@@ -1733,12 +1799,16 @@ export class Life extends EventEmitter {
       plaque,
       x: spot.x,
       y: spot.y,
-      near: anchor === CARD ? null : anchor.id,
+      ...(spot.span ? { span: spot.span } : {}),
+      ...(spot.bridge ? { bridge: true, over: spot.over } : {}),
+      ...(spot.elevation != null ? { elevation: spot.elevation } : {}),
+      near: anchor === card ? null : anchor.id,
       ...where,
       madeFrom: b.madeFrom,
       svg: shapes ? svg : null,
       shapes,
       form,
+      ...(architectDiagnostics ? { architectDiagnostics } : {}),
     };
   }
 
@@ -1748,28 +1818,75 @@ export class Life extends EventEmitter {
    * meaning is close to what it is building.
    * Null if nothing stands.
    */
-  async shape(system, title, what, { kind, before = null } = {}) {
+  async shape(system, title, what, { kind, before = null, span = [1, 1], bridge = false, withDiagnostics = false } = {}) {
     this.catalogue ??= loadCatalogue();
     before = standing(before); // as it stands, its parts solid
     const s = this.state;
+    const v2 = Boolean(this.cfg.world?.architectV2 || withDiagnostics || span[0] > 1 || span[1] > 1 || bridge);
     const memories = [...Object.values(s.memory.shelves).flat(), ...s.memory.today].map((m) => m.text);
     const nameOf = (id) => this.catalogue.byId.get(id)?.name;
     // What it borrowed before stays on offer, under its name, so reshaping does not lose it.
     const kept = (before?.parts || []).map((p) => nameOf(p.model)).filter(Boolean);
     const models = [...new Set([...kept, ...(await offer(this.catalogue, this.meaning, { about: `${title}: ${what}`, thoughts: [this.live?.think || '', ...memories].join(' ') }))])];
     const shown = before && { parts: before.parts.map(({ model, ...p }) => (model ? { ...p, model: nameOf(model) || 'none' } : { ...p, ...(models.length ? { model: 'none' } : {}) })) };
-    const raw = await this.brain.complete({
+    const offered = new Set(models);
+    const model = (name) => (offered.has(name) ? this.catalogue.byName.get(name)?.id || null : null);
+    const madeFn = (words) => this.maker.request(words, { cycle: s.cycle });
+
+    if (!v2) {
+      const raw = await this.brain.complete({
+        kind: 'form',
+        system,
+        user: mind.formPrompt(title, what, { kind, before: shown, models, made: this.maker.enabled }),
+        maxTokens: 2000,
+        temperature: 0.7,
+        schema: formSchema(models, { made: this.maker.enabled }),
+        onToken: (t) => this.stream('form', t),
+      });
+      return readForm(raw.text, { model, made: madeFn });
+    }
+
+    // v2 Closed-Loop Spatial Architect: 0.25-step precision, hollow portals, macros, and compiler diagnostics
+    const schema = formSchema(models, { made: this.maker.enabled, span, fine: true, v2: true });
+    let raw = await this.brain.complete({
       kind: 'form',
       system,
-      user: mind.formPrompt(title, what, { kind, before: shown, models, made: this.maker.enabled }),
-      maxTokens: 2000,
+      user: architectFormPrompt(title, what, { kind, span, before: shown, models, made: this.maker.enabled, bridge }),
+      maxTokens: 2400,
       temperature: 0.7,
-      schema: formSchema(models, { made: this.maker.enabled }),
+      schema,
       onToken: (t) => this.stream('form', t),
     });
-    const offered = new Set(models);
-    const model = (name) => (offered.has(name) ? this.catalogue.byName.get(name)?.id || null : null); // only what it was offered
-    return readForm(raw.text, { model, made: (words) => this.maker.request(words, { cycle: s.cycle }) });
+    let compiled = compileForm(raw.text, { model, made: madeFn, span, fine: true, v2: true });
+    let refineCount = 0;
+    const maxRefines = Math.max(0, Number(this.cfg.world?.refinePasses ?? 1));
+    while (refineCount < maxRefines && needsArchitecturalRepair(compiled.diagnostics)) {
+      refineCount++;
+      raw = await this.brain.complete({
+        kind: 'form',
+        system,
+        user: architectFormPrompt(title, what, {
+          kind,
+          span,
+          before: shown,
+          priorDraft: raw.text,
+          diagnostics: compiled.diagnostics,
+          models,
+          made: this.maker.enabled,
+          bridge,
+        }),
+        maxTokens: 2400,
+        temperature: 0.55,
+        schema,
+      });
+      const retried = compileForm(raw.text, { model, made: madeFn, span, fine: true, v2: true });
+      if (retried.form && (retried.diagnostics.metrics?.structuralScore ?? 0) >= (compiled.diagnostics.metrics?.structuralScore ?? 0)) {
+        compiled = retried;
+      }
+    }
+
+    const diagnostics = { ...compiled.diagnostics, refineCount };
+    return withDiagnostics ? { form: compiled.form, diagnostics } : compiled.form;
   }
 
   /** It goes back to something it built: what it does to it, and a new drawing if it looks different now. */
@@ -1820,6 +1937,9 @@ export class Life extends EventEmitter {
       plaque: work.plaque,
       x: work.x,
       y: work.y,
+      ...(work.span ? { span: work.span } : {}),
+      ...(work.bridge ? { bridge: true, over: work.over } : {}),
+      ...(work.elevation != null ? { elevation: work.elevation } : {}),
       near: work.near,
       ...(quarter ? { quarter: quarter.id } : {}),
       built: n,
@@ -2008,7 +2128,7 @@ export class Life extends EventEmitter {
       const sleepRaw = await this.brain.complete({
         kind: 'sleep',
         system,
-        user: mind.sleepPrompt(s, details, consolidation, dream, { weathered, mortal, numbers, folded, revisions, habits, sight }),
+        user: mind.sleepPrompt(s, details, consolidation, dream, { weathered, mortal, numbers, folded, revisions, habits, sight, maxOwnLines: this.cfg.self.maxOwnLines }),
         maxTokens: 1600,
         temperature: 0.7,
         schema: mind.SLEEP_SCHEMA,
@@ -2035,6 +2155,7 @@ export class Life extends EventEmitter {
       const at = new Date().toISOString();
       if (mortal) s.mortal.quiet = quiet;
       const sent = this.sendPalMail(mail, version, at);
+      await understand([...s.self.seed.map((l) => l.text), ...s.self.own.map((l) => l.text), ...plan.add.map((a) => a.text), ...plan.revise.map((r) => r.text)]);
       const self = this.applySelf(plan, version);
       let portrait = null;
       if (plan.portrait && plan.portrait !== s.portrait.text) {
@@ -2214,7 +2335,7 @@ export class Life extends EventEmitter {
     const self = this.state.self;
     const out = { added: [], revised: [], removed: [], refused: [] };
     const seedLine = (id) => self.seed.find((l) => l.id === id);
-    const tooClose = (text, except) => [...self.seed, ...self.own].some((l) => l !== except && similarity(l.text, text) >= 0.55);
+    const tooClose = (text, except) => [...self.seed, ...self.own].some((l) => l !== except && repeats(l.text, text, { words: 0.55, meant: 0.92 }));
     // Reaching for a seed line is worth recording; a made-up id is just noise from the model.
     const refuseSeed = (what, id) => seedLine(id) && out.refused.push({ what, text: seedLine(id).text, why: 'its maker wrote that line' });
 
@@ -2248,6 +2369,26 @@ export class Life extends EventEmitter {
     }
     for (const a of plan.add) {
       if (!a.text) continue;
+      if (a.replace) {
+        const idx = self.own.findIndex((l) => l.id === a.replace);
+        if (idx < 0) {
+          if (refuseSeed('remove', a.replace)) continue;
+          if (self.own.length >= this.cfg.self.maxOwnLines) {
+            out.refused.push({ what: 'add', text: a.text, why: 'no room left; it has to let a belief go first' });
+            continue;
+          }
+        } else {
+          const target = self.own[idx];
+          if (tooClose(a.text, target)) {
+            out.refused.push({ what: 'add', text: a.text, why: 'too close to something it already believes' });
+            continue;
+          }
+          self.own.splice(idx, 1);
+          const gone = { ...target, removedIn: version, why: a.because || 'replaced by a newer belief' };
+          self.gone.push(gone);
+          out.removed.push(gone);
+        }
+      }
       if (self.own.length >= this.cfg.self.maxOwnLines) {
         out.refused.push({ what: 'add', text: a.text, why: 'no room left; it has to let a belief go first' });
         continue;

@@ -3,7 +3,7 @@ import { influencedBy, letterStatus, publicCycle, publicLetter, publicLook, publ
 import { publicSeal } from '../web/lib/seal.js';
 import { pad } from './store.js';
 import { borrowed, loadCatalogue } from './models.js';
-import { CARD } from './world.js';
+import { CARD, cardOf } from './world.js';
 import { MADE_BY } from './maker.js';
 
 const spriteSrc = (n) => (n ? `works/${pad(n)}.svg` : null);
@@ -62,7 +62,10 @@ export function world(life) {
     name: s.name,
     w: s.world.w,
     h: s.world.h,
-    card: CARD,
+    card: cardOf(s.world),
+    ...(s.world.terrain ? { terrain: s.world.terrain, terrainSeed: s.world.terrainSeed ?? 1 } : {}),
+    ...(s.world.plazas?.length ? { plazas: s.world.plazas } : {}),
+    ...(s.world.traffic && Object.keys(s.world.traffic).length ? { traffic: s.world.traffic } : {}),
     at: s.world.at,
     // its town: what it said it is becoming, and its quarters, with the things that line their streets
     plan: s.world.plan ?? null,
@@ -76,6 +79,10 @@ export function world(life) {
       plaque: t.plaque,
       x: t.x,
       y: t.y,
+      ...(t.span ? { span: t.span } : {}),
+      ...(t.bridge ? { bridge: true, over: t.over || 'river' } : {}),
+      ...(t.elevation != null ? { elevation: t.elevation } : {}),
+      ...(t.shared ? { shared: true, coBuilders: t.coBuilders || [] } : {}),
       near: t.near ?? null,
       quarter: t.quarter ?? null,
       ...(t.memory ? { raised: true } : {}),
@@ -192,7 +199,7 @@ export function replay(life, store) {
       work: record.work ? { ...work, src: drawn ? `works/${pad(c.n)}.svg` : undefined } : null,
     });
   }
-  return { born: life.state.born, name: life.state.name, cycles, nights: life.nights, milestones: life.state.milestones, world: { w: life.state.world.w, h: life.state.world.h, card: CARD } };
+  return { born: life.state.born, name: life.state.name, cycles, nights: life.nights, milestones: life.state.milestones, world: { w: life.state.world.w, h: life.state.world.h, card: cardOf(life.state.world) } };
 }
 
 /**

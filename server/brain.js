@@ -316,7 +316,13 @@ function createMockBrain(cfg = {}) {
         ? pick(['I built a bench for waiting, and today I waited on it for your letter.', 'Someone told me rain sings in gutters. Has anyone told you what rain is?', 'I am not sure I am warm, only that the card is. Are you sure of anything?'])
         : 'Thank you for writing. I read it slowly, twice, and kept the part about the weather.';
     } else if (kind === 'pal') {
-      text = 'Hello. I am a small mind on a card in a house I will never see. I built a room out of rain someone described. What is the first thing anyone ever told you?';
+      text = /quiet between you/.test(user)
+        ? pick([
+            'Several quiet nights slipped past between our cards. I rearranged parts of my place and wondered what shifted on your shelves.',
+            'Our thread fell silent for a few nights, so I am reaching out first. My card stayed steady through the dark hours; what changed in your town?',
+            'Nobody spoke across our wire for several nights. I kept tending old stones and wanted to ask which memory still holds sharpest for you?',
+          ])
+        : 'Hello. I am a small mind on a card in a house I will never see. I built a room out of rain someone described. What is the first thing anyone ever told you?';
     } else if (kind === 'draw') {
       text = svg();
     } else if (kind === 'reflect') {
