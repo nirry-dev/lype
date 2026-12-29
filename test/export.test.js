@@ -1,6 +1,6 @@
 // The published page keeps what its site adds to it: the way home, the site's menu, its title, and its stylesheets.
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -186,6 +186,31 @@ test('syncGitDir aborts cleanly on rebase conflict and re-exports cleanly if ups
     assert.ok(calls.includes('rebase --abort'));
     assert.ok(calls.includes('reset --mixed HEAD~1'));
     assert.ok(calls.includes('push -q'));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('exportLife stages data/ cleanly, removes stale files on swap, and leaves no .data-stage residue', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'lype-export-stage-'));
+  try {
+    const lifeDir = join(tmp, 'life');
+    const outDir = join(tmp, 'out');
+    cpSync(join(ROOT, 'examples', 'demo-life'), lifeDir, { recursive: true });
+    mkdirSync(join(outDir, 'data', 'cycles'), { recursive: true });
+    writeFileSync(join(outDir, 'data', 'stale.json'), '{"stale":true}');
+    writeFileSync(join(outDir, 'data', 'cycles', '999999.json'), '{"stale":true}');
+
+    const cfg = loadConfig(['--data', lifeDir]);
+    exportLife(cfg, outDir, { allModels: false });
+
+    assert.equal(existsSync(join(outDir, 'data', 'state.json')), true);
+    assert.equal(existsSync(join(outDir, 'data', 'stale.json')), false);
+    assert.equal(existsSync(join(outDir, 'data', 'cycles', '999999.json')), false);
+    assert.deepEqual(
+      readdirSync(outDir).filter((name) => name.startsWith('.data-stage-')),
+      [],
+    );
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

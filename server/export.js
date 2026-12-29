@@ -4,7 +4,7 @@
 // Only what the public may see is written (screened letters, no visitor keys, no withheld replies).
 // The lives that lived here before it (data/ancestors/) are exported beside it, each replayable at ancestors/<k>/.
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROOT, loadConfig } from './config.js';
@@ -66,6 +66,18 @@ export function withStyles(page, styles) {
 
 const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
+const RM_OPTS = { recursive: true, force: true, maxRetries: 8, retryDelay: 250 };
+function replaceDir(stageDir, targetDir) {
+  rmSync(targetDir, RM_OPTS);
+  try {
+    renameSync(stageDir, targetDir);
+  } catch (err) {
+    if (!['EPERM', 'EBUSY', 'EACCES', 'EXDEV'].includes(err.code)) throw err;
+    cpSync(stageDir, targetDir, { recursive: true });
+    rmSync(stageDir, RM_OPTS);
+  }
+}
+
 /** Writes one life (cfg.dataDir) to `out`, and the lives before it to out/ancestors/<k>/. Returns what it wrote. */
 export function exportLife(cfg, out, { relayUrl = '', allModels = true } = {}) {
   const store = createStore(cfg.dataDir);
@@ -73,14 +85,17 @@ export function exportLife(cfg, out, { relayUrl = '', allModels = true } = {}) {
   const lastRecord = files.length ? store.read(`cycles/${files.at(-1)}`) : null;
   const life = new Life({ config: cfg, store, brain: { label: lastRecord?.brain || 'unknown', kind: 'recorded' } });
 
+  const dataStage = join(out, `.data-stage-${process.pid}`);
   const write = (rel, data) => {
-    const file = join(out, rel);
+    const file = rel.startsWith('data/') ? join(dataStage, rel.slice(5)) : join(out, rel);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, typeof data === 'string' ? data : JSON.stringify(data));
   };
 
-  // Start from a clean data folder so nothing stale (or since-hidden) survives a re-export.
-  rmSync(join(out, 'data'), { recursive: true, force: true });
+  // Stage all data/ files first, then swap cleanly so a transient Windows file lock can't leave out/data half-deleted.
+  mkdirSync(out, { recursive: true });
+  rmSync(dataStage, RM_OPTS);
+  mkdirSync(dataStage, { recursive: true });
 
   const snapshotAt = new Date().toISOString();
   const gpu = lastRecord?.senses?.gpu;
@@ -95,55 +110,61 @@ export function exportLife(cfg, out, { relayUrl = '', allModels = true } = {}) {
     senses: lastRecord ? { ...lastRecord.senses, gpu: gpu ? { tempC: gpu.tempC, util: gpu.util, memUsedMb: gpu.memUsedMb, memTotalMb: gpu.memTotalMb, name: gpu.name } : null } : null,
     snapshotAt,
   };
-  write('data/state.json', state);
-  write('data/journey.json', life.journey());
-  const letters = views.letters(life);
-  write('data/letters.json', letters);
-  write('data/works.json', views.works(life, store));
-  write('data/life.json', views.replay(life, store));
-  write('data/atlas.json', views.atlas(life, store));
-  write('data/world.json', views.world(life));
-  const errands = views.errands(life);
-  write('data/errands.json', errands);
-  // the photos people brought back for its errands or sent with a letter (only those its keeper let through)
-  for (const photo of [...errands.flatMap((e) => e.returns).map((r) => r.photo), ...letters.flatMap((l) => [l.photo, l.still])]) {
-    if (!photo) continue;
-    mkdirSync(join(out, 'data/returns'), { recursive: true });
-    copyFileSync(store.path(photo), join(out, `data/${photo}`));
-  }
-  // the last picture of its place it was shown, beside what it saw there
-  const seen = views.world(life).sight;
-  if (seen && existsSync(store.path(seen.image))) {
-    mkdirSync(join(out, 'data/sights'), { recursive: true });
-    copyFileSync(store.path(seen.image), join(out, `data/${seen.image}`));
-  }
-  write('data/chain.json', views.chain(life));
-  write('data/outbox.json', outbox(life, { file: true }));
-  write('data/thread.json', views.thread(life));
-  write('data/neighbor.json', life.neighbor ? { ...life.neighbor, holds: false } : null);
-  for (const night of life.nights) write(`data/nights/${pad(night.n, 4)}.json`, views.night(store, night.n));
-  const copyWork = (n) => {
-    const svg = store.path(`works/${pad(n)}.svg`);
-    if (!existsSync(svg)) return;
-    mkdirSync(join(out, 'data/works'), { recursive: true });
-    copyFileSync(svg, join(out, `data/works/${pad(n)}.svg`));
-  };
-  for (const c of life.cycles) {
-    const to = life.addressee(c.n)?.name;
-    write(`data/cycles/${pad(c.n)}.json`, to ? { ...views.cycle(store, c.n), to } : views.cycle(store, c.n));
-    copyWork(c.n);
-  }
-  // What it asked to be made, once made (and never the pictures they were made from).
-  for (const t of life.state.world.things) {
-    for (const p of t.form?.parts || []) {
-      const bin = p.made && store.path(`made/${p.made}.bin`);
-      if (!bin || !existsSync(bin)) continue;
-      mkdirSync(join(out, 'data/made'), { recursive: true });
-      copyFileSync(bin, join(out, `data/made/${p.made}.bin`));
+  try {
+    write('data/state.json', state);
+    write('data/journey.json', life.journey());
+    const letters = views.letters(life);
+    write('data/letters.json', letters);
+    write('data/works.json', views.works(life, store));
+    write('data/life.json', views.replay(life, store));
+    write('data/atlas.json', views.atlas(life, store));
+    write('data/world.json', views.world(life));
+    const errands = views.errands(life);
+    write('data/errands.json', errands);
+    // the photos people brought back for its errands or sent with a letter (only those its keeper let through)
+    for (const photo of [...errands.flatMap((e) => e.returns).map((r) => r.photo), ...letters.flatMap((l) => [l.photo, l.still])]) {
+      if (!photo) continue;
+      mkdirSync(join(dataStage, 'returns'), { recursive: true });
+      copyFileSync(store.path(photo), join(dataStage, photo));
     }
+    // the last picture of its place it was shown, beside what it saw there
+    const seen = views.world(life).sight;
+    if (seen && existsSync(store.path(seen.image))) {
+      mkdirSync(join(dataStage, 'sights'), { recursive: true });
+      copyFileSync(store.path(seen.image), join(dataStage, seen.image));
+    }
+    write('data/chain.json', views.chain(life));
+    write('data/outbox.json', outbox(life, { file: true }));
+    write('data/thread.json', views.thread(life));
+    write('data/neighbor.json', life.neighbor ? { ...life.neighbor, holds: false } : null);
+    for (const night of life.nights) write(`data/nights/${pad(night.n, 4)}.json`, views.night(store, night.n));
+    const copyWork = (n) => {
+      const svg = store.path(`works/${pad(n)}.svg`);
+      if (!existsSync(svg)) return;
+      mkdirSync(join(dataStage, 'works'), { recursive: true });
+      copyFileSync(svg, join(dataStage, `works/${pad(n)}.svg`));
+    };
+    for (const c of life.cycles) {
+      const to = life.addressee(c.n)?.name;
+      write(`data/cycles/${pad(c.n)}.json`, to ? { ...views.cycle(store, c.n), to } : views.cycle(store, c.n));
+      copyWork(c.n);
+    }
+    // What it asked to be made, once made (and never the pictures they were made from).
+    for (const t of life.state.world.things) {
+      for (const p of t.form?.parts || []) {
+        const bin = p.made && store.path(`made/${p.made}.bin`);
+        if (!bin || !existsSync(bin)) continue;
+        mkdirSync(join(dataStage, 'made'), { recursive: true });
+        copyFileSync(bin, join(dataStage, `made/${p.made}.bin`));
+      }
+    }
+    // Drawings it inherited with its place were made by its parent, not in any of its own cycles.
+    for (const t of life.state.world.things) if (t.sprite) copyWork(t.sprite);
+
+    replaceDir(dataStage, join(out, 'data'));
+  } finally {
+    if (existsSync(dataStage)) rmSync(dataStage, RM_OPTS);
   }
-  // Drawings it inherited with its place were made by its parent, not in any of its own cycles.
-  for (const t of life.state.world.things) if (t.sprite) copyWork(t.sprite);
 
   // The viewer itself, told to read the snapshot instead of the live API.
   const web = join(ROOT, 'web');
