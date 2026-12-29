@@ -1629,55 +1629,180 @@ html:has(> body > .site-header) {
 .compose .label {
   color: var(--ink-2);
 }
-/* What a letter is: just a letter, or an answer to one of its questions, each one readable */
+/* Keep the actual questions above the letter, including on narrow screens. */
+.open-question {
+  color: var(--human);
+  font: 18px/1.45 var(--serif);
+  margin: 0 0 8px;
+}
+#compose-form,
 .compose .q-field {
-  display: grid;
-  gap: 6px;
-}
-.compose .q-choices {
-  display: grid;
-  gap: 6px;
-}
-.compose label.q-choice {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 8px 10px;
-  border: 1px solid rgba(43, 36, 28, 0.2);
-  border-radius: 8px;
-  cursor: pointer;
-  color: var(--ink);
-  font: 15px/1.45 var(--serif);
-}
-.compose label.q-choice:has(input:checked) {
-  border-color: var(--ink);
-  background: rgba(255, 255, 255, 0.4);
-}
-.compose .q-choice input {
-  width: auto;
-  flex: none;
-  margin: 4px 0 0;
-  padding: 0;
-  accent-color: var(--ink);
-}
-.compose .q-text {
-  display: grid;
-  gap: 4px;
+  scroll-margin-top: 128px;
   min-width: 0;
 }
-.compose .q-text .voice {
+#compose-form {
+  top: min(128px, 100vh - var(--page-height, 0px) - 18px);
+}
+.letter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+}
+.letter-actions .send {
+  min-height: 44px;
+}
+.letter-actions + .form-msg:empty {
+  display: none;
+}
+.letter-actions + .form-msg {
+  scroll-margin-block: 150px 18px;
+  padding: 10px 12px;
+  border-left: 2px solid #285850;
+  background: #fff6;
+  line-height: 1.5;
   color: var(--ink);
 }
-.compose .q-choice {
-  color-scheme: light; /* a light radio on the paper, in either theme */
+.compose .q-field {
+  display: grid;
+  gap: 12px;
 }
-.compose .q-choice summary {
+.compose .q-choices {
+  display: flex;
+  padding: 3px;
+  border: 1px solid #b9aa91;
+  border-radius: 9px;
+  background: rgb(93 68 31 / 6%);
+}
+.compose label.q-choice {
+  flex: 1;
+  position: relative;
+  display: flex;
+  min-width: 0;
   cursor: pointer;
-  color: var(--ink-2);
-  font-size: 13px;
 }
-.compose .q-choice details[open] summary {
-  margin-bottom: 4px;
+.compose .q-choice input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  cursor: pointer;
+}
+.compose .q-choice span {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font: 600 14px/1.25 var(--sans);
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+.compose .q-choice:hover span {
+  background: #fff6;
+}
+.compose .q-choice input:checked + span {
+  background: var(--ink);
+  color: #fff7e9;
+  box-shadow: 0 1px 4px #2b241c33;
+}
+.compose .q-choice input:focus-visible + span {
+  outline: 2px solid #006358;
+  outline-offset: 2px;
+}
+.compose .q-field select {
+  min-width: 0;
+  color-scheme: light;
+}
+#question-preview:empty {
+  display: none;
+}
+.q-entry {
+  padding: 3px 2px 0;
+  overflow-wrap: anywhere;
+}
+.q-date {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: #65543e;
+  font: 500 12px/1.45 var(--mono);
+}
+.q-history {
+  background: none;
+  border: none;
+  padding: 12px 0;
+  margin: -12px 0;
+  color: #285850;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.dialog-body:has(.q-history-feed) .dialog-head {
+  position: sticky;
+  top: 0;
+  background: var(--bg-2);
+  padding: 10px 0;
+}
+.dialog-body:has(.q-history-feed) .close {
+  min-width: 44px;
+  height: 44px;
+}
+dialog:has(.q-history-feed) {
+  overscroll-behavior: contain;
+}
+.q-line {
+  margin: 12px 0 0;
+  padding-left: 12px;
+  border-left: 2px solid #a78959;
+  font: 17px/1.42 var(--serif);
+}
+.q-source summary {
+  display: list-item;
+  width: fit-content;
+  padding: 10px 4px 10px 0;
+  color: #285850;
+  font: 600 14px/1.5 var(--sans);
+  cursor: pointer;
+}
+.q-source summary:focus-visible, .q-history:focus-visible,
+#compose-form :is(input:not([type=radio]), textarea, select, .send):focus-visible {
+  outline-color: #006358;
+}
+.q-original {
+  white-space: pre-wrap;
+  font: 16px/1.5 var(--serif);
+  margin: 0 0 10px;
+}
+.q-end, #question-hint, .q-missing {
+  font: 14px/1.45 var(--sans);
+  margin: 0;
+}
+.q-end {
+  color: var(--ink-2);
+  margin: 4px 0 12px;
+}
+#question-hint {
+  border-top: 1px solid #c2af92;
+  margin-top: 10px;
+  padding-top: 10px;
+}
+.q-entry:has(.q-source) + #question-hint {
+  margin-top: 0;
+}
+.q-missing {
+  color: #782d16;
+}
+@media (forced-colors: active) {
+  .compose .q-choice input:checked + span {
+    outline: 2px solid Highlight;
+    text-decoration: underline;
+  }
 }
 .compose .send {
   justify-self: start;
