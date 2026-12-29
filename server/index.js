@@ -19,7 +19,7 @@ import * as views from './views.js';
 
 const cfg = loadConfig();
 const store = createStore(cfg.dataDir);
-const brain = createBrain(cfg.brain);
+const brain = createBrain(cfg.brain, cfg.vramLease);
 const life = new Life({ config: cfg, store, brain });
 
 const adminToken = store.read('admin.json', null)?.token ?? randomBytes(18).toString('base64url');

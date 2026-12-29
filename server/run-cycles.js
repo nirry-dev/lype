@@ -12,7 +12,7 @@ const argv = process.argv.slice(2);
 const count = Number.parseInt(argv[0], 10) || 1;
 const cfg = loadConfig(argv);
 const store = createStore(cfg.dataDir);
-const brain = createBrain(cfg.brain);
+const brain = createBrain(cfg.brain, cfg.vramLease);
 const life = new Life({ config: cfg, store, brain });
 if (!life.state) life.birth();
 life.welcome();
