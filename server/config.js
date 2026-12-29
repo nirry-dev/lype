@@ -75,6 +75,15 @@ const DEFAULTS = {
     household: [], // ...except these: models other lives in the same house run on, which it takes turns with
     retryMinutes: 5,
   },
+  vramLease: {
+    enabled: false,
+    host: '127.0.0.1',
+    port: 7781,
+    vramMb: 9000,
+    priority: 5,
+    preemptible: false,
+    optional: true,
+  },
   memory: {
     shelfSize: 12, // slots per shelf (people / world / moments)
     halfLifeCycles: 36, // a memory's weight halves every N cycles unless something brings it back

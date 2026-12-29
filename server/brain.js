@@ -3,11 +3,12 @@
 //   complete({ kind, system, user, maxTokens, schema, onToken }) -> { text, finish }
 import { readFileSync } from 'node:fs';
 import { expandHome } from './config.js';
+import { withVramLease } from './vram-courtesy.js';
 
-export function createBrain(cfg) {
+export function createBrain(cfg, vramLease = cfg?.vramLease) {
   if (cfg.backend === 'mock') return createMockBrain(cfg);
   if (cfg.backend === 'anthropic') return createClaudeBrain(cfg);
-  return createOpenAiBrain(cfg);
+  return createOpenAiBrain(cfg, vramLease);
 }
 
 function loadKey(cfg) {
@@ -37,7 +38,7 @@ async function* sseData(body) {
   }
 }
 
-function createOpenAiBrain(cfg) {
+function createOpenAiBrain(cfg, vramLease = null) {
   const base = cfg.baseUrl.replace(/\/$/, '');
   const headers = () => {
     const key = loadKey(cfg);
@@ -84,7 +85,12 @@ function createOpenAiBrain(cfg) {
   // Whether the server reports each token's probability (llama.cpp does); a server that refuses is asked once, then never.
   let probes = cfg.logprobs !== false;
 
-  async function complete({ system, user, image, maxTokens = 600, temperature, schema, onToken, probe = false }) {
+  async function complete(req) {
+    if (vramLease?.enabled !== true) return runComplete(req);
+    return withVramLease(vramLease, { name: vramLease.name || `lype:${cfg.model}` }, () => runComplete(req));
+  }
+
+  async function runComplete({ system, user, image, maxTokens = 600, temperature, schema, onToken, probe = false }) {
     const asked = probe && probes;
     const body = {
       model: image && cfg.eyes ? cfg.eyes : cfg.model,
@@ -108,7 +114,7 @@ function createOpenAiBrain(cfg) {
     });
     if (!res.ok && asked && res.status >= 400 && res.status < 500) {
       probes = false;
-      return complete({ system, user, image, maxTokens, temperature, schema, onToken });
+      return runComplete({ system, user, image, maxTokens, temperature, schema, onToken });
     }
     if (!res.ok) throw new Error(`model server HTTP ${res.status}: ${(await res.text()).slice(0, 240)}`);
 
