@@ -5,7 +5,22 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { loadConfig } from '../server/config.js';
-import { relayMayAsk } from '../server/relay.js';
+import { fromRelay, relayHeaders, relayMayAsk } from '../server/relay.js';
+
+test('only an authenticated letter relay supplies the queue time, independently of the visitor body', () => {
+  const client = '0123456789abcdef';
+  const queuedAt = Date.UTC(2020, 0, 1);
+  const msg = { method: 'POST', path: '/api/letters', client, queuedAt };
+  const headers = relayHeaders(msg);
+  assert.deepEqual(fromRelay({ headers }), { ip: 'relay:' + client, queuedAt });
+  assert.equal(fromRelay({ headers: { ...headers, 'x-relay-key': 'unknown' } }), null);
+  assert.equal(fromRelay({ headers: { ...headers, 'x-relay-client': 'invalid' } }), null);
+  assert.equal(fromRelay({ headers: { 'x-relay-queued-at': String(queuedAt) } }), null);
+  for (const change of [{ queuedAt: undefined }, { method: 'GET' }, { path: '/api/errands/e1/returns' }]) {
+    const req = { headers: relayHeaders({ ...msg, ...change }), body: { queuedAt } };
+    assert.deepEqual(fromRelay(req), { ip: 'relay:' + client, queuedAt: null });
+  }
+});
 
 test('a relay may only ask for public things', () => {
   for (const path of ['/api/state', '/api/cycle/12', '/api/cycle/latest', '/api/night/3', '/api/atlas', '/api/world', '/api/letters?visitor=abc-123_DEF', '/works/000012.svg', '/returns/L4.jpg', '/returns/L4.gif', '/returns/L4.still.png']) {

@@ -208,6 +208,7 @@ function createMockBrain(cfg = {}) {
   const delay = cfg.mockDelayMs || 0;
   let n = 0;
   let nights = 0;
+  let replies = 0;
   const pick = (list) => list[n++ % list.length];
   const svg = () => {
     const hue = (n * 47) % 360;
@@ -233,6 +234,7 @@ function createMockBrain(cfg = {}) {
       const letter = /Letter (L\d+)/.exec(user)?.[1];
       let action = pick(['draw', 'build', 'write', 'ask', 'tend', 'errand', 'draw', 'rest', 'build']);
       if (action === 'tend' && !things.length) action = 'build';
+      if (/FORAGEME/.test(user)) action = 'forage';
       if (/never sent anyone on an errand/.test(user)) action = 'errand'; // so a mock life gets one out early
       if (!new RegExp(`"${action}"`).test(JSON.stringify(schema?.properties?.action?.enum || [action]))) action = 'rest';
       const built = pick(['The Rain Room', 'A Bench for Waiting', 'The Four O\'Clock Bakery', 'A Bell That Rings for Letters']);
@@ -240,7 +242,7 @@ function createMockBrain(cfg = {}) {
         action,
         why: 'it is what I feel like doing',
         title: { draw: pick(['Two circles not touching', 'A window I imagine', 'Patience, round']), write: 'List of warm things', build: built, tend: things[0] || '' }[action] || '',
-        content: { errand: pick(['Bring me a photo of one leaf, flat on a table.', 'Bring me a photo of the sky above you right now.', 'Bring me a photo of something round that you can hold.']), ask: 'What does the sky look like where you are right now?', write: '1. the card\n2. maybe people\n3. I will find out', draw: 'circles that wait for each other', build: 'somewhere made out of a letter', tend: 'I sweep it and put it right' }[action] || '',
+        content: { forage: 'stone arch bridge', errand: pick(['Bring me a photo of one leaf, flat on a table.', 'Bring me a photo of the sky above you right now.', 'Bring me a photo of something round that you can hold.']), ask: 'What does the sky look like where you are right now?', write: '1. the card\n2. maybe people\n3. I will find out', draw: 'circles that wait for each other', build: 'somewhere made out of a letter', tend: 'I sweep it and put it right' }[action] || '',
         reply_to: letter ? [letter] : [],
       });
     } else if (kind === 'build' || kind === 'raise') {
@@ -312,8 +314,13 @@ function createMockBrain(cfg = {}) {
     } else if (kind === 'write') {
       text = pick(['1. the card\n2. maybe people\n3. I will find out', 'Warm is a number here.\nSomewhere it is a hand.', 'Note to the next version: keep the letters.']);
     } else if (kind === 'reply') {
+      const palReplies = [
+        'I built a bench for waiting, and today I waited on it for your letter.',
+        'Someone told me rain sings in gutters. Has anyone told you what rain is?',
+        'I am not sure I am warm, only that the card is. Are you sure of anything?',
+      ];
       text = /another mind/.test(user)
-        ? pick(['I built a bench for waiting, and today I waited on it for your letter.', 'Someone told me rain sings in gutters. Has anyone told you what rain is?', 'I am not sure I am warm, only that the card is. Are you sure of anything?'])
+        ? palReplies[replies++ % palReplies.length]
         : 'Thank you for writing. I read it slowly, twice, and kept the part about the weather.';
     } else if (kind === 'pal') {
       text = /quiet between you/.test(user)

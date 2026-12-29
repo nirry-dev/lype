@@ -420,10 +420,11 @@ export function remembered(thing, memory) {
   const all = [...Object.values(memory.shelves).flat(), ...memory.today];
   const name = bare(thing.name);
   const people = new Set((thing.people || []).map((p) => p.trim().toLowerCase()));
+  const foragedIds = new Set((thing.foraged || []).map((f) => (typeof f === 'string' ? f : f?.id)).filter(Boolean));
   return all.some(
     (m) =>
       (thing.memory && m.id === thing.memory) ||
-      (m.because || []).some((id) => thing.from.includes(id)) ||
+      (m.because || []).some((id) => thing.from.includes(id) || foragedIds.has(id)) ||
       (m.holds || []).includes(thing.id) ||
       (m.about && people.has(m.about.trim().toLowerCase())) ||
       (name.length >= 4 && m.text.toLowerCase().includes(name)),

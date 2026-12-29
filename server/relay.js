@@ -1,7 +1,7 @@
 // Dials out to a relay (relay/) and keeps one WebSocket open, so a static site can follow it live and visitors can
 // write to it without anyone reaching this machine. Nothing listens here for the relay: it only answers on the socket
 // it opened, and only the public routes. Its own server does the answering, so every rule (screening, limits) holds.
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { expandHome } from './config.js';
 
@@ -25,7 +25,27 @@ export function relayMayAsk(method, path) {
 }
 
 /** A secret its own server checks, so only this connection can say which visitor a request came from. */
-export const RELAY_KEY = randomBytes(18).toString('base64url');
+const RELAY_KEY = randomBytes(18).toString('base64url');
+
+// Only the relay's envelope can describe a wait. The visitor's JSON passes through unchanged.
+export function relayHeaders({ method, path, client, queuedAt }) {
+  const headers = { 'content-type': 'application/json', 'x-relay-key': RELAY_KEY };
+  if (client) headers['x-relay-client'] = String(client).slice(0, 64);
+  if (method === 'POST' && path === '/api/letters' && Number.isSafeInteger(queuedAt)) {
+    headers['x-relay-queued-at'] = String(queuedAt);
+  }
+  return headers;
+}
+
+/** Trust the visitor hash and queue time only on requests from our own relay connection. */
+export function fromRelay(req) {
+  const given = Buffer.from(String(req.headers['x-relay-key'] || ''));
+  const want = Buffer.from(RELAY_KEY);
+  const client = String(req.headers['x-relay-client'] || '');
+  if (given.length !== want.length || !timingSafeEqual(given, want) || !/^[0-9a-f]{8,64}$/.test(client)) return null;
+  const stamp = req.headers['x-relay-queued-at'];
+  return { ip: `relay:${client}`, queuedAt: stamp == null ? null : Number(stamp) };
+}
 
 export function relayToken(cfg) {
   if (process.env.LYPE_RELAY_TOKEN) return process.env.LYPE_RELAY_TOKEN.trim();
@@ -124,7 +144,7 @@ export function connectRelay(cfg, { local, log = console.log }) {
     try {
       const res = await fetch(`${local}${req.path}`, {
         method: req.method,
-        headers: { 'content-type': 'application/json', 'x-relay-key': RELAY_KEY, ...(req.client ? { 'x-relay-client': String(req.client).slice(0, 64) } : {}) },
+        headers: relayHeaders(req),
         body: req.method === 'POST' ? body : undefined,
       });
       const type = res.headers.get('content-type') || '';

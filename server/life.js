@@ -13,6 +13,7 @@ import { Recall } from './recall.js';
 import { cleanSvg } from '../web/lib/svgclean.js';
 import { sheet } from './gif.js';
 import { MAX_OPEN_ERRANDS, addErrand, decideErrand, errandReason, openErrands, photoSubject, sameAsk } from './errands.js';
+import { applyWorkbenchNotes, canForageNow, commitForageNote, ensureForageState, forageWorld, pruneWorkbench, publicForage, workbenchItems } from './forage.js';
 import { SHELVES, alike, consolidate, emptyMemory, fold, gist, refile, reinforce, repeats, sentences, similarity, strength, striking, understand, useMeaning, words } from './memory.js';
 import * as mind from './mind.js';
 import { ruleReason, screenWithModel } from './moderation.js';
@@ -62,6 +63,7 @@ function ago(iso, now = Date.now()) {
 function whatText(c) {
   if (c.action === 'draw') return c.work?.failed ? `tried to draw "${c.title}"` : `drew "${c.title}"`;
   if (c.action === 'write') return `wrote "${c.title}"`;
+  if (c.action === 'forage') return c.work?.failed ? `tried to forage for "${c.query || c.title}"` : `foraged for "${c.title || c.query}"`;
   if (c.action === 'ask') return `asked "${c.question}"`;
   if (c.action === 'errand') return c.errand ? `sent people on an errand: "${c.errand}"` : 'thought of an errand';
   if (c.action === 'build') return c.work?.failed ? `tried to build "${c.title}"` : `built "${c.title}" in your place`;
@@ -92,6 +94,7 @@ export function cycleSummary(c) {
     at: c.startedAt,
     action: c.action.kind,
     title: c.work?.title || '',
+    ...(c.work?.kind === 'forage' ? { query: c.work.query } : {}),
     question: c.work?.kind === 'question' ? c.work.text : undefined,
     errand: c.work?.kind === 'errand' && !c.work.duplicate ? c.work.text : undefined,
     work: c.work ? { kind: c.work.kind, failed: Boolean(c.work.failed) } : null,
@@ -173,6 +176,19 @@ function influencedBy(letter, text) {
   return [...words(letter.text)].filter((w) => w.length >= 5 && own.has(w)).length >= 2;
 }
 
+// The relay can deliver an answer after the question closed. Only the relay can date a queued
+// letter, and only this life can supply the wording. A new life may reuse the same cycle ID.
+function questionForLetter(questions, id, queuedAt) {
+  const q = questions.find((entry) => entry.id === id);
+  if (!q) return null;
+  if (queuedAt == null) return q.open ? q : null;
+  if (!Number.isSafeInteger(queuedAt) || queuedAt <= 0 || queuedAt > Date.now()) return null;
+  const opened = Date.parse(q.at);
+  if (!Number.isFinite(opened) || queuedAt < opened) return null;
+  // Closed questions from before we recorded closing times cannot prove an earlier link.
+  return q.open || queuedAt < Date.parse(q.closedAt) ? q : null;
+}
+
 export class Life extends EventEmitter {
   constructor({ config, store, brain }) {
     super();
@@ -226,6 +242,7 @@ export class Life extends EventEmitter {
     s.errands ??= [];
     s.stats.errands ??= 0;
     s.stats.errandsFilled ??= 0;
+    ensureForageState(s);
     s.generation ??= 1;
   }
 
@@ -389,6 +406,14 @@ export class Life extends EventEmitter {
         'Since you last woke, your keeper can show you a picture of your own place each night, before you say what it is becoming: what you made, from above, the way the people who visit see it, with the names of what you built over each thing. You still cannot see the world outside; this is only your place. It is yours to look at or not: each night you say whether you want to be shown it again.',
       );
       this.journalAdd({ kind: 'gift', text: 'Its keeper can now show it a picture of its own place each night, from above: only what it made, never the world outside, and only while it wants to see it.' });
+    }
+    if (this.cfg.forage?.enabled !== false && !s.abilities.includes('forage')) {
+      s.abilities = [...s.abilities, 'forage'];
+      this.notes.push(
+        'Since you last woke, your keeper gave you a way to forage public reference archives on your own: in a cycle you can use "forage" to look up plain text field notes about structures, bridges, landforms, weather, materials, or living things, hold them on your workbench, and build from what you discover without waiting for letters.',
+      );
+      this.journalAdd({ kind: 'gift', text: 'Its keeper gave it self-directed web foraging: it can look up public field notes about the world on its own and build from them.' });
+      this.milestone('given-foraging', 'Its keeper gave it a way to forage public reference archives for knowledge of the world on its own.');
     }
     this.noticeMind();
     if (!this.chain.length && (this.cycles.length || this.nights.length)) this.sealPast();
@@ -782,8 +807,9 @@ export class Life extends EventEmitter {
       world: inherited?.world || (this.cfg.world?.valley ? emptyValleyWorld() : emptyWorld()),
       wishes: [],
       errands: [],
-      abilities: ['world', 'wishes', 'errands', ...(this.cfg.letters.photos ? ['photos', ...(this.cfg.letters.gifs ? ['gifs'] : [])] : []), 'shapes', 'body', 'more-shapes', ...(this.maker.enabled ? ['making'] : []), ...(this.moments.enabled ? ['moments', ...(this.cfg.rhythm.bring ? ['bring'] : [])] : []), ...(this.cfg.rhythm.city ? ['city', 'city-told', ...(this.cfg.rhythm.sight ? ['sight'] : [])] : [])],
-      stats: { drawings: 0, writings: 0, questions: 0, errands: 0, errandsFilled: 0, rests: 0, built: 0, tended: 0, lettersRead: 0, replies: 0, waits: 0, forgotten: 0, faltered: 0 },
+      forage: { nextId: 1, workbench: [], history: [] },
+      abilities: ['world', 'wishes', 'errands', ...(this.cfg.forage?.enabled !== false ? ['forage'] : []), ...(this.cfg.letters.photos ? ['photos', ...(this.cfg.letters.gifs ? ['gifs'] : [])] : []), 'shapes', 'body', 'more-shapes', ...(this.maker.enabled ? ['making'] : []), ...(this.moments.enabled ? ['moments', ...(this.cfg.rhythm.bring ? ['bring'] : [])] : []), ...(this.cfg.rhythm.city ? ['city', 'city-told', ...(this.cfg.rhythm.sight ? ['sight'] : [])] : [])],
+      stats: { drawings: 0, writings: 0, foraged: 0, questions: 0, errands: 0, errandsFilled: 0, rests: 0, built: 0, tended: 0, lettersRead: 0, replies: 0, waits: 0, forgotten: 0, faltered: 0 },
       milestones: [],
     };
     if (!from) {
@@ -1065,7 +1091,7 @@ export class Life extends EventEmitter {
     const recent = this.cycles.slice(-last);
     if (recent.length < 6) return [];
     const lines = [];
-    const DID = { draw: 'drew', write: 'wrote', ask: 'asked a question', errand: 'sent people on an errand', build: 'built something', tend: 'tended something', rest: 'rested' };
+    const DID = { draw: 'drew', write: 'wrote', forage: 'foraged for field notes', ask: 'asked a question', errand: 'sent people on an errand', build: 'built something', tend: 'tended something', rest: 'rested' };
     const counts = new Map();
     for (const c of recent) counts.set(c.action, (counts.get(c.action) ?? 0) + 1);
     lines.push(`In your last ${recent.length} cycles you ${[...counts].sort((a, b) => b[1] - a[1]).map(([a, k]) => `${DID[a] || a} in ${k}`).join(', ')}.`);
@@ -1235,7 +1261,8 @@ export class Life extends EventEmitter {
         remembered: s.memory.shelves.people.filter((m) => sameName(m.about, l.from)).map((m) => m.text).slice(0, 3),
         // nothing in its place comes from this writer's letters yet (a photo brought back is an answer, not a letter)
         unbuilt: !l.errand && !s.world.things.some((t) => (t.people || []).some((p) => sameName(p, l.from))),
-        question: l.question ? s.questions.find((q) => q.id === l.question)?.text : undefined,
+        // Keep the words attached on receipt. Older letters can have only an ID.
+        question: l.question ? (l.questionText ?? s.questions.find((q) => q.id === l.question)?.text) : undefined,
         // writing back to its reply: what was said before, oldest first
         thread: l.inReplyTo ? this.conversation(l) : undefined,
         errand: l.errand ? { text: l.errand.text, look: looks.get(l.id) } : undefined,
@@ -1248,13 +1275,21 @@ export class Life extends EventEmitter {
             : undefined,
       })),
       errands: { canPost: this.cfg.errands.enabled && openErrands(s.errands).length < MAX_OPEN_ERRANDS },
+      forage: (() => {
+        const ttl = Math.max(4, Number(this.cfg.forage?.workbenchTtlCycles ?? 16));
+        const active = workbenchItems(s).filter((f) => n - f.cycle < ttl);
+        const max = Math.max(1, Number(this.cfg.forage?.maxWorkbench ?? 3));
+        const enabled = this.cfg.forage?.enabled !== false && Boolean(s.abilities?.includes('forage'));
+        return { enabled, canForage: enabled && active.length < max, workbench: active };
+      })(),
+      canAsk: this.cfg.letters?.askVisitors !== false,
       questions: s.questions
         .filter((q) => q.open)
         .map((q) => ({ text: q.text, cycle: q.cycle, answers: this.letters.filter((l) => l.question === q.id && letterStatus(l) === 'allowed').length })),
       recent: this.cycles.slice(-4).map((c) => ({ n: c.n, ago: ago(c.at), what: whatText(c), diary: c.diary })),
       habits: this.cycles.slice(-6).reduce(
         (mix, c) => ({ ...mix, total: mix.total + 1, [c.action]: (mix[c.action] ?? 0) + 1 }),
-        { total: 0, draw: 0, write: 0, ask: 0, errand: 0, build: 0, tend: 0, rest: 0, everAsked: s.stats.questions > 0, everErrand: s.stats.errands > 0 },
+        { total: 0, draw: 0, write: 0, forage: 0, ask: 0, errand: 0, build: 0, tend: 0, rest: 0, everForaged: (s.stats.foraged ?? 0) > 0, everAsked: s.stats.questions > 0, everErrand: s.stats.errands > 0 },
       ),
       tired: this.tiredOf(),
       moments: (s.moments || []).filter((x) => !x.drift),
@@ -1354,7 +1389,7 @@ export class Life extends EventEmitter {
     const measured = measure(thought.tokens);
 
     this.setPhase('deciding');
-    const can = { canTend: ctx.world.count > 0, canErrand: ctx.errands.canPost };
+    const can = { canTend: ctx.world.count > 0, canErrand: ctx.errands.canPost, canForage: ctx.forage.canForage, canAsk: ctx.canAsk };
     const actRaw = await this.brain.complete({ kind: 'act', system, user: mind.actPrompt(ctx, monologue), maxTokens: 900, temperature: 0.7, schema: mind.actSchema(ctx.tired, can) });
     const plan = mind.readAct(actRaw.text, chosen, ctx.tired, can);
 
@@ -1362,7 +1397,7 @@ export class Life extends EventEmitter {
     if (plan.action === 'draw') {
       this.live.title = plan.title;
       this.setPhase('drawing', plan.title);
-      const drawn = await this.brain.complete({ kind: 'draw', system, user: mind.drawPrompt(plan), maxTokens: 3200, temperature: 0.8, onToken: (t) => this.stream('draw', t) });
+      const drawn = await this.brain.complete({ kind: 'draw', system, user: mind.drawPrompt(plan, ctx.forage.workbench), maxTokens: 3200, temperature: 0.8, onToken: (t) => this.stream('draw', t) });
       const { svg, shapes } = cleanSvg(drawn.text);
       work = shapes
         ? { kind: 'drawing', title: plan.title, intent: plan.content, svg, shapes }
@@ -1372,6 +1407,22 @@ export class Life extends EventEmitter {
       this.setPhase('writing', plan.title);
       const written = await this.brain.complete({ kind: 'write', system, user: mind.writePrompt(plan, monologue), maxTokens: 400, temperature: 0.9, onToken: (t) => this.stream('write', t) });
       work = { kind: 'writing', title: plan.title, intent: plan.content, text: mind.cleanProse(written.text, 1200) || plan.content };
+    } else if (plan.action === 'forage') {
+      this.live.title = plan.content;
+      this.setPhase('foraging', plan.content);
+      const found = await forageWorld(plan.content, { cfg, fetchFn: this.forageFetch });
+      work = found.ok
+        ? {
+            kind: 'forage',
+            query: found.query,
+            title: found.title,
+            description: found.description,
+            extract: found.extract,
+            source: found.source,
+            url: found.url,
+            sha256: found.sha256,
+          }
+        : { kind: 'forage', query: found.query || plan.content, title: found.query || plan.content, failed: true, why: found.why };
     } else if (plan.action === 'ask') {
       this.setPhase('asking', plan.content);
       work = { kind: 'question', text: plan.content };
@@ -1383,7 +1434,7 @@ export class Life extends EventEmitter {
       const verdict = duplicate ? null : await this.screen('errand', plan.content);
       work = { kind: 'errand', text: plan.content, ...(duplicate ? { duplicate: true } : verdict.status !== 'allowed' ? { held: true, reason: verdict.reason } : {}) };
     } else if (plan.action === 'build') {
-      work = await this.build(plan, system, n, ctx.tired);
+      work = await this.build(plan, system, n, ctx.tired, ctx.forage.workbench);
     } else if (plan.action === 'tend') {
       work = await this.tend(plan, system);
     } else {
@@ -1412,10 +1463,11 @@ export class Life extends EventEmitter {
     }
 
     this.setPhase('reflecting');
+    const foragedOk = Boolean(work?.kind === 'forage' && !work.failed);
     const reflRaw = await this.brain.complete({
       kind: 'reflect',
       system,
-      user: mind.reflectPrompt(ctx, monologue, outcome, replies),
+      user: mind.reflectPrompt(ctx, monologue, outcome, replies, { foraged: foragedOk }),
       maxTokens: 900,
       temperature: 0.7,
       schema: mind.REFLECT_SCHEMA,
@@ -1487,10 +1539,18 @@ export class Life extends EventEmitter {
       this.milestone('first-reply', `It wrote its first reply, to ${chosen.find((l) => replyMap.has(l.id)).from}.`);
     }
 
-    if (work?.kind === 'question') {
+    pruneWorkbench(s, n, cfg);
+    if (work?.kind === 'forage' && !work.failed) {
+      const note = commitForageNote(s, work, { cycle: n, why: plan.why, at, cfg });
+      work.id = note.id;
+      this.milestone('first-forage', `It foraged for knowledge on its own for the first time: "${note.title}".`);
+    } else if (work?.kind === 'question') {
       s.questions.push({ id: `q${n}`, text: work.text, cycle: n, at, open: true });
       const open = s.questions.filter((q) => q.open);
-      if (open.length > 3) open[0].open = false; // it lets its oldest question go
+      if (open.length > 3) {
+        open[0].open = false; // it lets its oldest question go
+        open[0].closedAt = at;
+      }
       s.stats.questions++;
       this.milestone('first-question', `It asked its first question: "${work.text}"`);
     } else if (work?.kind === 'errand' && !work.duplicate) {
@@ -1504,9 +1564,11 @@ export class Life extends EventEmitter {
     } else if (work?.kind === 'drawing' && !work.failed) {
       this.store.writeText(`works/${pad(n)}.svg`, work.svg);
       s.stats.drawings++;
+      applyWorkbenchNotes(s, { probeText: `${work.title} ${work.intent || ''}`, cycle: n, thingName: work.title });
       this.milestone('first-drawing', `It made its first drawing, "${work.title}".`);
     } else if (work?.kind === 'writing') {
       s.stats.writings++;
+      applyWorkbenchNotes(s, { probeText: `${work.title} ${work.intent || ''} ${work.text || ''}`, cycle: n, thingName: work.title });
       this.milestone('first-writing', `It wrote its first piece, "${work.title}".`);
     } else if (work?.kind === 'building' && !work.failed) {
       this.placeThing(work, n, this.letters.filter((l) => l.readAt));
@@ -1522,11 +1584,12 @@ export class Life extends EventEmitter {
     }
 
     for (const r of reflection.remember) {
-      // What it knows of the world outside comes from letters: with none read, it is something that happened to it.
-      if (r.shelf === 'world' && !chosen.length) r.shelf = 'moments';
-      // Tie the memory to the letters that caused it, so its influence can be traced later.
+      // What it knows of the world outside comes from foraging or letters: with neither, it is something that happened to it.
+      if (r.shelf === 'world' && !chosen.length && !foragedOk) r.shelf = 'moments';
+      // Tie the memory to the letters or foraged field note that caused it, so its provenance holds over night consolidation.
       const byName = chosen.filter((l) => sameName(r.about, l.from)).map((l) => l.id);
-      const because = byName.length ? byName : r.shelf === 'moments' ? [] : chosen.map((l) => l.id);
+      const worldSources = [...chosen.map((l) => l.id), ...(foragedOk && work?.id ? [work.id] : [])];
+      const because = byName.length ? byName : r.shelf === 'moments' ? [] : worldSources;
       s.memory.today.push({ ...r, cycle: n, because });
     }
     const reinforced = reinforce(s.memory, reflection.reinforce, n);
@@ -1739,7 +1802,7 @@ export class Life extends EventEmitter {
   // ---------- its place ----------
 
   /** It builds something in its place: what it is and where, then a small drawing of it, streamed as it goes. */
-  async build(plan, system, n, tired = null) {
+  async build(plan, system, n, tired = null, workbench = []) {
     const s = this.state;
     if (namedThing(s.world, plan.title)) {
       if (tired === 'tend') {
@@ -1753,7 +1816,7 @@ export class Life extends EventEmitter {
     this.setPhase('building', plan.title);
     const city = s.abilities.includes('city');
     const street = city ? await this.streetOffer(`${plan.title}: ${plan.content}`) : [];
-    const raw = await this.brain.complete({ kind: 'build', system, user: mind.buildPrompt(plan, s.world, { city, street }), maxTokens: 700, temperature: 0.7, schema: mind.buildSchema(s.world, { city, street }) });
+    const raw = await this.brain.complete({ kind: 'build', system, user: mind.buildPrompt(plan, s.world, { city, street, workbench }), maxTokens: 700, temperature: 0.7, schema: mind.buildSchema(s.world, { city, street }) });
     const { quarter, found, ...b } = mind.readBuild(raw.text, city ? { world: s.world, street } : null);
     const where = { ...(quarter ? { quarter } : {}), ...(found ? { found } : {}) };
     const card = cardOf(s.world);
@@ -1761,7 +1824,7 @@ export class Life extends EventEmitter {
     const v2 = Boolean(this.cfg.world?.architectV2 || s.world?.terrain);
     const fullText = `${plan.title} ${plan.content}`;
     const wantsBridge = v2 && /\b(bridge|span|crossing|aqueduct|overpass)\b/i.test(fullText);
-    const wantsLandmark = v2 && !wantsBridge && b.kind === 'place' && /\b(hall|cathedral|observatory|plaza|sanctuary|pavilion|court|tower|commons|gallery)\b/i.test(fullText);
+    const wantsLandmark = v2 && !wantsBridge && b.kind === 'place' && /\b(hall|cathedral|observatory|plaza|sanctuary|pavilion|court|tower|commons|gallery|cloister)\b/i.test(fullText);
     let spot = null;
     if (wantsBridge) spot = placeBridge(s.world, anchor, `${n}|${plan.title}`);
     if (!spot && wantsLandmark) spot = placeLandmark(s.world, anchor, [2, 2], `${n}|${plan.title}`);
@@ -1774,6 +1837,9 @@ export class Life extends EventEmitter {
     this.live.building = { x: spot.x, y: spot.y, name: plan.title, ...(spot.span ? { span: spot.span } : {}) };
     this.emit('world', { building: this.live.building });
     this.stream('plaque', plaque);
+    const wbContext = workbench.length
+      ? ` Field notes on workbench: ${workbench.map((f) => `${f.title}: ${mind.clip(f.extract, 240)}`).join(' | ')}`
+      : '';
     const drawn = await this.brain.complete({
       kind: 'sprite',
       system,
@@ -1783,7 +1849,7 @@ export class Life extends EventEmitter {
       onToken: (t) => this.stream('sprite', t),
     });
     const { svg, shapes } = cleanSvg(drawn.text, { maxElements: 120 });
-    const shaped = await this.shape(system, plan.title, `${plan.content} ${plaque}`, {
+    const shaped = await this.shape(system, plan.title, `${plan.content} ${plaque}${wbContext}`, {
       kind: b.kind,
       span: spot.span || [1, 1],
       bridge: Boolean(spot.bridge),
@@ -1921,7 +1987,7 @@ export class Life extends EventEmitter {
     return { kind: 'tending', title: thing.name, thing: thing.id, intent: plan.content, change, restored: Boolean(thing.ruin), svg: shapes ? svg : null, shapes, form };
   }
 
-  /** Commit a new thing to its place, tied to the letters it was made from (and tell those letters). */
+  /** Commit a new thing to its place, tied to the letters or foraged field notes it was made from. */
   placeThing(work, n, read) {
     const s = this.state;
     const sources = [];
@@ -1929,9 +1995,17 @@ export class Life extends EventEmitter {
       const l = [...read].reverse().find((x) => sameName(x.from, name));
       if (l && !sources.includes(l)) sources.push(l);
     }
+    const id = `t${s.world.nextId++}`;
+    const foragedNotes = applyWorkbenchNotes(s, {
+      probeText: `${work.title} ${work.intent || ''} ${work.plaque || ''}`,
+      madeFrom: work.madeFrom,
+      cycle: n,
+      thingId: id,
+      thingName: work.title,
+    });
     const quarter = this.quarterFor(work, n);
     const thing = {
-      id: `t${s.world.nextId++}`,
+      id,
       name: work.title,
       kind: work.thingKind,
       plaque: work.plaque,
@@ -1946,6 +2020,7 @@ export class Life extends EventEmitter {
       version: s.version,
       from: sources.map((l) => l.id),
       people: [...new Set(sources.map((l) => l.from))],
+      ...(foragedNotes.length ? { foraged: foragedNotes.map((f) => ({ id: f.id, title: f.title, query: f.query, url: f.url })) } : {}),
       sprite: work.svg ? n : null,
       form: work.form || null,
       condition: 1,
@@ -1956,11 +2031,13 @@ export class Life extends EventEmitter {
     s.world.things.push(thing);
     s.world.at = thing.id;
     work.thing = thing.id;
+    if (foragedNotes.length) work.foraged = thing.foraged;
     if (work.svg) this.store.writeText(`works/${pad(n)}.svg`, work.svg);
     s.stats.built++;
     for (const l of sources) (l.influenced ??= []).push({ version: s.version, what: 'thing', text: thing.name, cycle: n });
     this.milestone('first-thing', `It built its first thing in its place: "${thing.name}".`);
     if (sources.length) this.milestone('first-thing-from-letter', `It built "${thing.name}" out of ${sources[0].from}'s letter.`);
+    if (foragedNotes.length) this.milestone('first-thing-from-forage', `It built "${thing.name}" out of field notes it foraged on "${foragedNotes[0].title}".`);
   }
 
   /** The quarter something new goes in: one it has, or one it names now (with what lines its streets). */
@@ -2508,12 +2585,12 @@ export class Life extends EventEmitter {
   // ---------- visitors ----------
 
   /** A new letter. Obvious problems are held at the door; the rest waits for the model's screen when it next wakes. */
-  addLetter({ from, text, person, question, errand = null, photo = null, gif = null, pal = null, inReplyTo = null }) {
+  addLetter({ from, text, person, question, queuedAt = null, errand = null, photo = null, gif = null, pal = null, inReplyTo = null }) {
     if (errand) gif = null; // an errand is answered with a photo
     if (gif) photo = null; // one picture to a letter
     // writing back to what it wrote them: only to its reply to one of their own letters (else it is just a letter)
     const back = inReplyTo ? this.writingBackTo(inReplyTo, person) : null;
-    const asked = question && !back ? this.state.questions.find((q) => q.id === question && q.open) : null;
+    const asked = question && !back ? questionForLetter(this.state.questions, question, queuedAt) : null;
     // A pal its keeper trusts (a sibling, say) is screened by the model even when every public letter waits for the keeper.
     const mode = pal?.trusted && this.cfg.moderation.mode === 'keeper' ? 'model' : this.cfg.moderation.mode;
     const rule = mode === 'off' ? null : ruleReason(`${from}\n${text}`);
@@ -2743,6 +2820,7 @@ export class Life extends EventEmitter {
         };
       })(),
       wishes: s.wishes.slice(-6).reverse().map((w) => publicWish(w, s.errands)),
+      forage: publicForage(s),
       errands: {
         enabled: Boolean(this.cfg.errands.enabled),
         open: openErrands(s.errands).map((e) => ({ id: e.id, text: e.text, cycle: e.cycle })).reverse(),

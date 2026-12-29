@@ -209,7 +209,8 @@ export class Room extends DurableObject {
     try {
       for (const [key, m] of await this.ctx.storage.list({ prefix: 'mail:' })) {
         if (!this.creature()) break;
-        const answer = await this.ask('POST', m.target, m.body, m.client).catch(() => null);
+        // Carry the original acceptance time even on retries, outside the visitor's letter.
+        const answer = await this.ask('POST', m.target, m.body, m.client, m.at).catch(() => null);
         if (!answer || answer.status >= 500) break; // it is not taking letters yet
         if (answer.status === 429) continue; // this visitor has written a lot this hour: theirs waits, the rest go on
         await this.ctx.storage.delete(key); // taken (or turned away at its door, which is its answer to give)
@@ -233,7 +234,7 @@ export class Room extends DurableObject {
     return [...hash.slice(0, 12)].map((b) => b.toString(16).padStart(2, '0')).join('');
   }
 
-  ask(method, path, body, client) {
+  ask(method, path, body, client, queuedAt) {
     const ws = this.creature();
     if (!ws) return Promise.reject(new Error('It went away mid-question.'));
     const id = this.nextId++;
@@ -243,7 +244,7 @@ export class Room extends DurableObject {
         reject(new Error('It took too long to answer.'));
       }, WAIT_MS);
       this.pending.set(id, { resolve: (v) => (clearTimeout(timer), resolve(v)) });
-      sendParts(ws, { t: 'req', id, method, path, client }, body);
+      sendParts(ws, { t: 'req', id, method, path, client, queuedAt }, body);
     });
   }
 

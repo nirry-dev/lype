@@ -12,7 +12,7 @@ import { ROOT, loadConfig } from './config.js';
 import { Life, letterStatus, photoOf } from './life.js';
 import * as pals from './pals.js';
 import { publish } from './publish.js';
-import { RELAY_KEY, connectRelay } from './relay.js';
+import { connectRelay, fromRelay } from './relay.js';
 import { readSenses } from './senses.js';
 import { createStore, pad } from './store.js';
 import * as views from './views.js';
@@ -97,14 +97,6 @@ function isAdmin(req) {
   const given = Buffer.from(String(req.headers['x-admin-token'] || ''));
   const want = Buffer.from(adminToken);
   return given.length === want.length && timingSafeEqual(given, want);
-}
-
-/** A request its relay passed on: counted by the visitor's hashed address the relay gives, not by this machine's. */
-function fromRelay(req) {
-  const given = Buffer.from(String(req.headers['x-relay-key'] || ''));
-  const want = Buffer.from(RELAY_KEY);
-  const client = String(req.headers['x-relay-client'] || '');
-  return given.length === want.length && timingSafeEqual(given, want) && /^[0-9a-f]{8,64}$/.test(client) ? `relay:${client}` : null;
 }
 
 const recentLetters = new Map(); // ip or visitor -> timestamps
@@ -231,13 +223,23 @@ async function api(req, res, url) {
     if ([body.photo, body.gif, body.giphy].filter(Boolean).length > 1) return json(res, 400, { error: 'A letter can carry one photo or one GIF, not more.' });
     const photo = body.photo ? readPhoto(body.photo) : null;
     if (photo?.error) return json(res, photo.status, { error: photo.error });
-    const ip = fromRelay(req) || req.socket.remoteAddress || 'unknown';
+    const origin = fromRelay(req);
+    const ip = origin?.ip || req.socket.remoteAddress || 'unknown';
     // (counted before a GIF is fetched from GIPHY, so nobody can make it fetch on and on)
     if (rateLimited([`ip:${ip}`, ...(vid ? [`v:${vid}`] : [])])) return json(res, 429, { error: 'That is a lot of letters for one hour. It reads slowly; give it time.' });
     const gif = body.gif || body.giphy ? await takeGif(body, { maxMb: cfg.letters.maxGifMb, giphy: cfg.letters.giphy }) : null;
     if (gif?.error) return json(res, gif.status, { error: gif.error });
     const inReplyTo = typeof body.inReplyTo === 'string' && /^[Lc]\d{1,7}$/.test(body.inReplyTo) ? body.inReplyTo : null;
-    const letter = life.addLetter({ from, text, person: vid || `name:${from.toLowerCase()}`, question: typeof body.question === 'string' ? body.question : null, photo: photo?.data, gif: gif?.gif, inReplyTo });
+    const letter = life.addLetter({
+      from,
+      text,
+      person: vid || `name:${from.toLowerCase()}`,
+      question: typeof body.question === 'string' ? body.question : null,
+      queuedAt: origin?.queuedAt,
+      photo: photo?.data,
+      gif: gif?.gif,
+      inReplyTo,
+    });
     return json(res, 201, letter);
   }
   if (path === '/api/errands' && method === 'GET') return json(res, 200, views.errands(life));
@@ -250,7 +252,7 @@ async function api(req, res, url) {
     if (photo.error) return json(res, photo.status, { error: photo.error });
     const from = tidy(body.from, 40).replace(/\n/g, ' ') || 'someone';
     const vid = visitorId(body.visitor);
-    const ip = fromRelay(req) || req.socket.remoteAddress || 'unknown';
+    const ip = fromRelay(req)?.ip || req.socket.remoteAddress || 'unknown';
     if (rateLimited([`ip:${ip}`, ...(vid ? [`v:${vid}`] : [])])) return json(res, 429, { error: 'That is a lot for one hour. It reads slowly; give it time.' });
     const result = life.addReturn({ errand: brought[1], from, text: tidy(body.note, 400), person: vid || `name:${from.toLowerCase()}`, photo: photo.data });
     return result.ok ? json(res, 201, result.letter) : json(res, 409, { error: result.reason });

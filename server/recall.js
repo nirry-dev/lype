@@ -74,7 +74,11 @@ export class Recall {
     if (c.diary) this.add({ id: `c${n}:diary`, kind: 'diary', cycle: n, at, text: `Your diary: "${quote(c.diary, 200)}"` });
     if (c.monologue) this.add({ id: `c${n}:thought`, kind: 'thought', cycle: n, at, text: `You thought: "${quote(c.monologue, 260)}"` });
     const w = c.work;
-    if (w?.title) this.add({ id: `c${n}:work`, kind: 'work', cycle: n, at, text: `You ${{ drawing: 'drew', writing: 'wrote', building: 'built', tending: 'tended' }[w.kind] || 'made'} "${w.title}"${w.intent ? `: ${quote(w.intent, 180)}` : ''}` });
+    if (w?.kind === 'forage' && !w.failed && w.title) {
+      this.add({ id: `c${n}:forage`, kind: 'work', cycle: n, at, text: `You foraged for "${w.query}" and found "${w.title}": ${quote(w.extract, 220)}` });
+    } else if (w?.title) {
+      this.add({ id: `c${n}:work`, kind: 'work', cycle: n, at, text: `You ${{ drawing: 'drew', writing: 'wrote', building: 'built', tending: 'tended' }[w.kind] || 'made'} "${w.title}"${w.intent ? `: ${quote(w.intent, 180)}` : ''}` });
+    }
     (c.moments || []).forEach((m, i) => {
       if (m.thought) this.add({ id: `c${n}:aloud:${i}`, kind: 'aloud', cycle: n, at, text: `You thought aloud, by ${m.name || 'your card'}: "${quote(m.thought, 220)}"` });
     });

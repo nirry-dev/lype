@@ -98,6 +98,7 @@ export function world(life) {
       around: (t.around || []).map(({ model, name, slot, at, cycle, why, say }) => ({ model, name, slot, at, cycle, ...(why ? { why } : {}), ...(say ? { say } : {}) })),
       made: life.maker.status((form?.parts || []).filter((p) => p.made).map((p) => p.made)),
       from: t.from.filter((id) => readable.has(id)).map((id) => ({ id, from: readable.get(id) })),
+      ...(t.foraged?.length ? { foraged: t.foraged } : {}),
       people: t.people,
       ...(t.builtBy ? { builtBy: t.builtBy } : {}),
       history: t.history,
@@ -229,7 +230,16 @@ export function atlas(life, store) {
       part: rec.senses?.partOfDay || '',
       mood: rec.moodAfter || rec.feelings || null,
       action: rec.action?.kind || 'rest',
-      work: w && !w.failed ? { kind: w.kind, title: w.title || '', text: w.kind === 'question' || w.kind === 'errand' ? w.text : undefined, src: w.kind === 'drawing' ? `works/${pad(c.n)}.svg` : undefined } : null,
+      work:
+        w && !w.failed
+          ? {
+              kind: w.kind,
+              title: w.title || '',
+              text: w.kind === 'question' || w.kind === 'errand' ? w.text : w.kind === 'forage' ? w.extract : undefined,
+              ...(w.kind === 'forage' ? { query: w.query, url: w.url } : {}),
+              src: w.kind === 'drawing' ? `works/${pad(c.n)}.svg` : undefined,
+            }
+          : null,
       diary: rec.diary || '',
     });
     for (const m of rec.remembered || []) day.push({ cycle: c.n, shelf: m.shelf, text: m.text });

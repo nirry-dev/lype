@@ -111,6 +111,17 @@ const DEFAULTS = {
     enabled: true,
     maxPhotoMb: 3,
   },
+  forage: {
+    // Self-directed public reference foraging (server/forage.js): lets the creature look up plain facts about structures,
+    // landforms, materials, weather, and living things on its own curiosity, place field notes on a bounded workbench,
+    // and build 3D spatial forms from what it discovers without waiting on visitor letters.
+    enabled: true,
+    endpoint: 'https://en.wikipedia.org/w/api.php',
+    maxChars: 650,
+    maxWorkbench: 3,
+    workbenchTtlCycles: 16,
+    timeoutMs: 8000,
+  },
   maker: {
     // Things made from its words (server/maker.js, scripts/make.py): an image model draws what it describes, and TripoSR
     // raises the drawing into a mesh, between cycles while the card is free. Off unless "python" is a Python with

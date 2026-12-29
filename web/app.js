@@ -77,7 +77,7 @@ function lifeSpan(iso) {
 
 const FEELINGS = ['lonely', 'curious', 'calm', 'warm', 'restless'];
 const FEELING_LABEL = { lonely: 'Lonely', curious: 'Curious', calm: 'Calm', warm: 'Warm to people', restless: 'Restless' };
-const AWAKE = new Set(['waking', 'reading', 'looking', 'thinking', 'deciding', 'drawing', 'writing', 'asking', 'sending', 'building', 'tending', 'resting', 'replying', 'reflecting']);
+const AWAKE = new Set(['waking', 'reading', 'looking', 'thinking', 'deciding', 'foraging', 'drawing', 'writing', 'asking', 'sending', 'building', 'tending', 'resting', 'replying', 'reflecting']);
 const NIGHT = new Set(['sorting', 'dreaming', 'seeing', 'rewriting', 'naming', 'embodying']);
 const PHASE_TITLE = {
   quiet: 'Resting between cycles',
@@ -85,6 +85,7 @@ const PHASE_TITLE = {
   waking: 'Waking up',
   reading: 'Reading a letter',
   looking: 'Looking at a photo someone brought',
+  foraging: 'Foraging for field notes',
   sending: 'Sending people on an errand',
   thinking: 'Thinking',
   deciding: 'Deciding what to do',
@@ -110,9 +111,9 @@ const PHASE_TITLE = {
   recorded: 'A recorded life',
 };
 const SHELF_TITLE = { people: 'People', world: 'The world outside', moments: 'Things that happened' };
-const SHELF_NOTE = { people: 'the people who wrote to it', world: 'only what it was told', moments: 'what it did and what happened to it' };
+const SHELF_NOTE = { people: 'the people who wrote to it', world: 'from its foraging and letters', moments: 'what it did and what happened to it' };
 const INFLUENCE = { belief: 'a belief', unbelief: 'a belief it let go', portrait: 'its picture of people', name: 'its name', memory: 'a memory', thing: 'something it built', wish: 'a wish' };
-const VERB = { draw: 'drew', write: 'wrote', ask: 'asked', errand: 'sent people on an errand', build: 'built', tend: 'tended', rest: 'rested' };
+const VERB = { draw: 'drew', write: 'wrote', forage: 'foraged', ask: 'asked', errand: 'sent people on an errand', build: 'built', tend: 'tended', rest: 'rested' };
 const WISH_STATUS = { open: 'waiting', granted: 'granted', declined: 'declined' };
 
 // ---------- identity (a random key in this browser, so it can recognise you if you write again) ----------
@@ -656,6 +657,7 @@ function sensesLine(senses) {
 function whatText(c) {
   if (c.action === 'draw') return c.work?.failed ? `tried to draw “${c.title}”` : `drew “${c.title}”`;
   if (c.action === 'write') return `wrote “${c.title}”`;
+  if (c.action === 'forage') return c.work?.failed ? `tried to forage for “${c.query || c.title}”` : `foraged for “${c.title || c.query}”`;
   if (c.action === 'ask') return `asked “${c.question}”`;
   if (c.action === 'errand') return c.errand ? `sent people on an errand: “${c.errand}”` : 'thought of an errand';
   if (c.action === 'build') return c.work?.failed ? `tried to build “${c.title}”` : `built “${c.title}”`;
@@ -764,6 +766,21 @@ function workView(c) {
   const w = c.work;
   const why = c.action?.why ? h('p', { class: 'meta' }, `Why: ${c.action.why}`) : null;
   if (!w) return [h('p', { class: 'voice' }, 'It rested and let the cycle pass.'), why];
+  if (w.kind === 'forage') {
+    if (w.failed) return [h('p', { class: 'voice' }, `It tried to forage for “${w.query || w.title}”, but ${w.why || 'nothing came back'}.`), why];
+    const safeUrl = typeof w.url === 'string' && w.url.startsWith('https://') ? w.url : null;
+    return h(
+      'div',
+      {},
+      h('div', { class: 'label' }, `Field notes · searched “${w.query}”`),
+      h('div', { class: 'work-title' }, w.title),
+      w.description ? h('p', { class: 'meta', style: 'margin:2px 0 8px' }, w.description) : null,
+      h('p', { class: 'work-text' }, w.extract),
+      w.note ? h('p', { class: 'work-note' }, w.note) : null,
+      why,
+      safeUrl ? h('a', { class: 'btn', href: safeUrl, target: '_blank', rel: 'noopener noreferrer nofollow' }, 'Reference entry ↗') : null,
+    );
+  }
   if (w.kind === 'question') return [h('p', { class: 'question-big' }, `“${w.text}”`), why];
   if (w.kind === 'errand') {
     const state = w.duplicate ? 'It already had an errand like this out, so it let this one go.' : w.held ? 'Its keeper reads an errand like this before anyone sees it.' : null;
@@ -842,7 +859,7 @@ async function openCycle(n) {
     section('The machine', h('div', { class: 'senses', style: 'border:0;padding:0' }, sensesLine(c.senses))),
     c.letters.length ? section('It read', h('div', { class: 'feed' }, c.letters.map(letterView))) : null,
     section('It thought', h('p', { class: 'monologue' }, ...withAlmost(c.monologue, c.measured?.almost)), h('p', { class: 'measured' }, measuredLine(c))),
-    section({ drawing: 'It drew', writing: 'It wrote', question: 'It asked', errand: 'It sent people on an errand', building: 'It built', tending: 'It tended its place' }[c.work?.kind] || 'It rested', workView(c)),
+    section({ drawing: 'It drew', writing: 'It wrote', forage: 'It foraged', question: 'It asked', errand: 'It sent people on an errand', building: 'It built', tending: 'It tended its place' }[c.work?.kind] || 'It rested', workView(c)),
     section('Its diary', h('p', { class: 'voice', style: 'font-size:18px;margin:0' }, c.diary)),
     c.remembered.length
       ? section(
@@ -945,7 +962,7 @@ function reachCard() {
     h(
       'p',
       { class: 'reach-lead' },
-      `${name} is a small mind living on one graphics card in someone's home. It cannot see or hear anything: it knows the world only through what people write to it, and a letter can change what it remembers, what it builds and who it becomes.`,
+      `${name} is a small autonomous mind living on one graphics card in someone's home. It forages public archives on its own to study the world and build in its 3D place, and people who visit can also leave it letters that shape what it remembers and who it becomes.`,
     ),
     h(
       'div',
@@ -1193,6 +1210,11 @@ function renderMaking() {
     fill(card, cardHead('Writing', `cycle ${s.cycle + 1}`), h('div', { class: 'work-title' }, live.title), h('p', { class: 'work-text' }, live.write));
     return;
   }
+  if (awake && s.phase === 'foraging') {
+    card.hidden = false;
+    fill(card, cardHead('Foraging now', `cycle ${s.cycle + 1}`), h('p', { class: 'voice' }, `Looking up “${s.detail}” in public reference archives…`));
+    return;
+  }
   if (awake && s.phase === 'asking') {
     card.hidden = false;
     fill(card, cardHead('Asking you', `cycle ${s.cycle + 1}`), h('p', { class: 'question-big' }, `“${s.detail}”`));
@@ -1208,7 +1230,7 @@ function renderMaking() {
     return;
   }
   card.hidden = false;
-  const label = { drawing: 'Its latest drawing', writing: 'Its latest writing', question: 'It asked', errand: 'It sent people on an errand', building: 'It built', tending: 'It tended its place' }[latest.work?.kind] || 'Last cycle';
+  const label = { drawing: 'Its latest drawing', writing: 'Its latest writing', forage: 'Its latest field notes', question: 'It asked', errand: 'It sent people on an errand', building: 'It built', tending: 'It tended its place' }[latest.work?.kind] || 'Last cycle';
   fill(card, cardHead(label, `cycle ${latest.n}`), workView(latest));
 }
 
@@ -1258,7 +1280,34 @@ function renderBelow() {
   // the wish shown: one a visitor can grant first, then the newest still waiting, then the newest
   const lastWish = open.find((w) => w.errand?.status === 'open') || open[0] || s.wishes?.[0];
   const grantable = open.filter((w) => w.errand?.status === 'open').length;
+  const forage = s.forage;
   fill(below,
+    forage?.recent?.length || forage?.workbench?.length
+      ? h(
+          'div',
+          { class: 'card' },
+          cardHead('Its field notes', forage.workbench?.length ? `${forage.workbench.length} on workbench` : `${forage.total} foraged`),
+          h(
+            'ul',
+            { class: 'list-plain' },
+            (forage.recent || []).slice(0, 3).map((f) =>
+              h(
+                'li',
+                {},
+                h('div', { class: 'voice', style: 'font-size:17px' }, f.title),
+                h(
+                  'div',
+                  { class: 'meta' },
+                  `foraged in cycle ${f.cycle} (“${f.query}”)`,
+                  f.applied?.name
+                    ? [' · built into ', f.applied.thing ? h('a', { href: `#/place?thing=${f.applied.thing}` }, f.applied.name) : f.applied.name]
+                    : ' · on workbench',
+                ),
+              ),
+            ),
+          ),
+        )
+      : null,
     h('div', { class: 'card' }, cardHead('Its questions for you'), questions),
     place
       ? h(
@@ -1357,6 +1406,7 @@ function buildBeats(life) {
     const w = c.work;
     if (w?.kind === 'drawing' && !w.failed) beats.push({ ...at, kind: 'draw', ms: 5600 });
     else if (w?.kind === 'writing') beats.push({ ...at, kind: 'write', text: w.text, ms: typeMs(w.text, 26) });
+    else if (w?.kind === 'forage' && !w.failed) beats.push({ ...at, kind: 'forage', text: w.extract, ms: typeMs(w.extract, 18) });
     else if (w?.kind === 'question') beats.push({ ...at, kind: 'ask', text: w.text, ms: typeMs(w.text, 34) + 1600 });
     else if (w?.kind === 'errand') beats.push({ ...at, kind: 'errand', text: w.text, ms: typeMs(w.text, 34) + 1600 });
     else if (w?.kind === 'building' && !w.failed) beats.push({ ...at, kind: 'build', text: w.plaque, ms: 4200 + typeMs(w.plaque, 18) });
@@ -1508,9 +1558,9 @@ function replayControls(ended = false) {
   for (const b of $$('.speed')) b.setAttribute('aria-pressed', String(Number(b.dataset.speed) === r.speed));
 }
 
-const BEAT_LOOK = { wake: 'waking', read: 'reading', think: 'thinking', draw: 'drawing', write: 'writing', ask: 'asking', errand: 'sending', build: 'building', tend: 'tending', rest: 'resting', reply: 'replying', diary: 'reflecting', dream: 'dreaming', become: 'rewriting' };
-const BEAT_TITLE = { wake: 'Waking up', read: 'Reading', think: 'Thinking', draw: 'Drawing', write: 'Writing', ask: 'Asking', errand: 'Sending people on an errand', build: 'Building in its place', tend: 'Tending its place', rest: 'Letting the cycle pass', reply: 'Writing back', diary: 'Writing its diary', dream: 'Asleep, dreaming', become: 'Asleep, rewriting itself' };
-const MAKES = ['draw', 'write', 'ask', 'build', 'tend', 'rest']; // beats that put what it made on screen
+const BEAT_LOOK = { wake: 'waking', read: 'reading', think: 'thinking', draw: 'drawing', write: 'writing', forage: 'foraging', ask: 'asking', errand: 'sending', build: 'building', tend: 'tending', rest: 'resting', reply: 'replying', diary: 'reflecting', dream: 'dreaming', become: 'rewriting' };
+const BEAT_TITLE = { wake: 'Waking up', read: 'Reading', think: 'Thinking', draw: 'Drawing', write: 'Writing', forage: 'Foraging for field notes', ask: 'Asking', errand: 'Sending people on an errand', build: 'Building in its place', tend: 'Tending its place', rest: 'Letting the cycle pass', reply: 'Writing back', diary: 'Writing its diary', dream: 'Asleep, dreaming', become: 'Asleep, rewriting itself' };
+const MAKES = ['draw', 'write', 'forage', 'ask', 'build', 'tend', 'rest']; // beats that put what it made on screen
 /** Beats whose drawing is drawn shape by shape. */
 const drawsShapes = (beat) => beat.kind === 'draw' || ((beat.kind === 'build' || beat.kind === 'tend') && beat.c.work?.src);
 
@@ -1563,6 +1613,8 @@ function enterBeat() {
     if (c.work.src) svgSteps(c.n);
   } else if (beat.kind === 'write') {
     fill(work, cardHead('Writing', `cycle ${c.n}`), h('div', { class: 'work-title' }, c.work.title), h('p', { class: 'work-text', id: 'rp-work-text' }));
+  } else if (beat.kind === 'forage') {
+    fill(work, cardHead(`Field notes · searched “${c.work.query}”`, `cycle ${c.n}`), h('div', { class: 'work-title' }, c.work.title), h('p', { class: 'work-text', id: 'rp-work-text' }));
   } else if (beat.kind === 'ask') {
     fill(work, cardHead('Asking the people who visit', `cycle ${c.n}`), h('p', { class: 'question-big', id: 'rp-work-text' }));
   } else if (beat.kind === 'errand') {
@@ -1617,7 +1669,7 @@ function enterBeat() {
 function drawBeat(beat, p) {
   const r = app.replay;
   const typed = (text) => text.slice(0, Math.ceil(text.length * Math.min(1, p * 1.15)));
-  const target = { think: '#rp-text', dream: '#rp-text', diary: '#rp-text', write: '#rp-work-text', ask: '#rp-work-text', errand: '#rp-work-text', build: '#rp-work-text', tend: '#rp-work-text', reply: '#rp-reply' }[beat.kind];
+  const target = { think: '#rp-text', dream: '#rp-text', diary: '#rp-text', write: '#rp-work-text', forage: '#rp-work-text', ask: '#rp-work-text', errand: '#rp-work-text', build: '#rp-work-text', tend: '#rp-work-text', reply: '#rp-reply' }[beat.kind];
   if (target && beat.text) {
     const el = $(target);
     const shown = typed(beat.kind === 'ask' || beat.kind === 'errand' ? `“${beat.text}”` : beat.text);
@@ -2336,7 +2388,17 @@ function selectThing(id, item = null) {
     h('p', { class: 'meta' }, by ? `${status}. Built by ${by.name}, the mind that lived here before, in its cycle ${by.cycle}; handed down when it died.` : t.raised ? `${status}. Raised between its cycles, after cycle ${t.built}, as version ${t.version}; it stands for as long as it remembers what it was raised from.` : `${status}. Built in cycle ${t.built}, as version ${t.version}.`),
     quarter ? h('p', { class: 'meta' }, `In ${quarter.name}, a quarter of its town: `, h('q', {}, quarter.about)) : null,
     h('p', { class: 'meta' }, t.form ? builtOf(t) : 'Only a drawing so far: it has not given this a shape yet.'),
-    t.from.length ? h('p', { class: 'meta' }, 'Made from ', t.from.map((f, i) => [i ? ' and ' : '', h('b', { class: 'human' }, f.from), '’s letter']), '.') : h('p', { class: 'meta' }, t.raised ? 'Made from something it remembers.' : 'Made from nothing but itself.'),
+    t.from.length || t.foraged?.length
+      ? h(
+          'p',
+          { class: 'meta' },
+          'Made from ',
+          t.foraged?.length ? t.foraged.map((f, i) => [i ? ' and ' : '', 'its field notes on ', h('b', {}, f.title)]) : null,
+          t.foraged?.length && t.from.length ? ' and ' : null,
+          t.from.length ? t.from.map((f, i) => [i ? ' and ' : '', h('b', { class: 'human' }, f.from), '’s letter']) : null,
+          '.',
+        )
+      : h('p', { class: 'meta' }, t.raised ? 'Made from something it remembers.' : 'Made from nothing but itself.'),
     t.history.length > 1
       ? h(
           'ul',
@@ -3575,7 +3637,7 @@ function renderPalCard() {
   );
 }
 
-const DID_AFTER = { draw: 'drew', write: 'wrote', build: 'built', tend: 'tended', rest: 'rested', ask: 'asked visitors a question', errand: 'sent people on an errand' };
+const DID_AFTER = { draw: 'drew', write: 'wrote', forage: 'foraged for field notes', build: 'built', tend: 'tended', rest: 'rested', ask: 'asked visitors a question', errand: 'sent people on an errand' };
 
 /** Their correspondence as one thread, oldest first, each letter with what its reader did next. */
 async function renderPal(current) {
