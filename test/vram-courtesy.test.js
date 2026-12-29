@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import http from 'node:http';
 import net from 'node:net';
 import test from 'node:test';
@@ -556,5 +557,44 @@ test('validates finite positive integer port and vramMb without escaping optiona
       (err) => err instanceof RangeError && err.vramLeaseCode === 'INVALID_CONFIG',
       `expected async RangeError for ${JSON.stringify(cfg)}`,
     );
+  }
+});
+
+test('top-level await withVramLease settles release cleanly with exit code 0', async () => {
+  const broker = await startMockBroker((socket, msg) => {
+    if (msg.op === 'acquire') {
+      socket.write(`${JSON.stringify({ event: 'granted', lease_id: 'L-tla', total_mb: 16384 })}\n`);
+    } else if (msg.op === 'release') {
+      setTimeout(() => {
+        if (!socket.destroyed) socket.end();
+      }, 30).unref?.();
+    }
+  });
+  try {
+    const script = `
+      import { withVramLease } from './server/vram-courtesy.js';
+      const out = await withVramLease(
+        { enabled: true, host: '127.0.0.1', port: ${broker.port}, vramMb: 4096, optional: false },
+        async (lease) => ({ id: lease.id, vramMb: lease.vramMb, totalMb: lease.totalMb }),
+      );
+      console.log(JSON.stringify(out));
+    `;
+    const result = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+        cwd: process.cwd(),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (d) => { stdout += d; });
+      child.stderr.on('data', (d) => { stderr += d; });
+      child.on('error', reject);
+      child.on('close', (code) => resolve({ status: code, stdout, stderr }));
+    });
+    assert.equal(result.status, 0, `expected exit 0, got ${result.status}; stderr=${result.stderr}`);
+    assert.doesNotMatch(result.stderr, /unsettled top-level await/i);
+    assert.deepEqual(JSON.parse(result.stdout.trim()), { id: 'L-tla', vramMb: 4096, totalMb: 16384 });
+  } finally {
+    await broker.close();
   }
 });

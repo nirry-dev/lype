@@ -165,7 +165,10 @@ export function acquireVramLease(cfg, opts = {}) {
           doneResolve();
           return;
         }
+        let finished = false;
         const done = () => {
+          if (finished) return;
+          finished = true;
           clearTimeout(guard);
           socket.removeListener('close', done);
           socket.removeListener('error', done);
@@ -175,19 +178,20 @@ export function acquireVramLease(cfg, opts = {}) {
           if (!socket.destroyed) socket.destroy();
           done();
         }, 500);
-        guard.unref?.();
         socket.once('close', done);
         socket.once('error', done);
-        socket.unref?.();
         if (socket.writable) {
           try {
-            socket.end(encodeMsg({ op: 'release' }));
+            socket.end(encodeMsg({ op: 'release' }), () => {
+              if (!socket.destroyed) socket.destroy();
+            });
           } catch {
             socket.destroy();
             done();
           }
         } else {
           socket.destroy();
+          done();
         }
       });
       return releasePromise;
@@ -235,6 +239,7 @@ export function acquireVramLease(cfg, opts = {}) {
           settled = true;
           lease = {
             id: msg.lease_id ?? null,
+            vramMb: o.vramMb,
             totalMb: Number.isFinite(msg.total_mb) ? msg.total_mb : null,
             revokeRequested: false,
             revokeReason: null,
