@@ -424,3 +424,137 @@ test('createBrain acquires a single vramlease around OpenAI complete including l
     await new Promise((r) => llmServer.close(r));
   }
 });
+
+test('ignores revoke events with missing or mismatched lease_id', async () => {
+  const broker = await startMockBroker((socket, msg) => {
+    if (msg.op === 'acquire') {
+      sendLine(socket, { event: 'granted', lease_id: 'mine-1', total_mb: 16384 });
+      sendLine(socket, { event: 'revoke', reason: 'wrong-id', lease_id: 'other-2' });
+      sendLine(socket, { event: 'revoke', reason: 'missing-id' });
+      setTimeout(() => {
+        sendLine(socket, { event: 'revoke', reason: 'real', lease_id: 'mine-1' });
+      }, 25);
+    }
+    if (msg.op === 'release') socket.end();
+  });
+  try {
+    const seen = [];
+    const lease = await acquireVramLease({ enabled: true, host: '127.0.0.1', port: broker.port }, {
+      onRevoke: (m) => seen.push(m),
+    });
+    await waitForEvent(() => seen.length > 0);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].lease_id, 'mine-1');
+    assert.equal(seen[0].reason, 'real');
+    assert.equal(lease.revokeRequested, true);
+    assert.equal(lease.revokeReason, 'real');
+    await lease.release();
+  } finally {
+    await broker.close();
+  }
+});
+
+test('fires disconnect revoke on unexpected broker close after grant, but not on intentional release', async () => {
+  let dropSocket = null;
+  const broker = await startMockBroker((socket, msg) => {
+    if (msg.op === 'acquire') {
+      dropSocket = socket;
+      sendLine(socket, { event: 'granted', lease_id: 'disc-1', total_mb: 16384 });
+    }
+    if (msg.op === 'release') socket.end();
+  });
+  try {
+    const lease1 = await acquireVramLease({ enabled: true, host: '127.0.0.1', port: broker.port });
+    let revoked1 = null;
+    lease1.onRevoke((m) => { revoked1 = m; });
+    dropSocket.destroy();
+    await waitForEvent(() => lease1.revokeRequested);
+    assert.equal(lease1.revokeReason, 'disconnected');
+    assert.deepEqual(revoked1, { event: 'revoke', reason: 'disconnected', lease_id: 'disc-1' });
+
+    const lease2 = await acquireVramLease({ enabled: true, host: '127.0.0.1', port: broker.port });
+    let revoked2 = null;
+    lease2.onRevoke((m) => { revoked2 = m; });
+    await lease2.release();
+    assert.equal(lease2.revokeRequested, false);
+    assert.equal(revoked2, null);
+  } finally {
+    await broker.close();
+  }
+});
+
+test('caps incoming broker buffer length at 64 KiB before and after grant', async () => {
+  let mode = 'no-nl';
+  let activeSocket = null;
+  const server = net.createServer((socket) => {
+    activeSocket = socket;
+    socket.on('data', () => {
+      if (mode === 'no-nl') {
+        socket.write('x'.repeat(65 * 1024));
+      } else if (mode === 'big-line') {
+        sendLine(socket, { event: 'granted', lease_id: 'a'.repeat(65 * 1024) });
+      } else if (mode === 'post-grant') {
+        sendLine(socket, { event: 'granted', lease_id: 'flood-1', total_mb: 16384 });
+        setTimeout(() => socket.write('y'.repeat(65 * 1024)), 20);
+      }
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  try {
+    await assert.rejects(
+      () => acquireVramLease({ enabled: true, host: '127.0.0.1', port }),
+      /maximum length/i,
+    );
+    mode = 'big-line';
+    await assert.rejects(
+      () => acquireVramLease({ enabled: true, host: '127.0.0.1', port }),
+      /maximum length/i,
+    );
+    mode = 'post-grant';
+    const lease = await acquireVramLease({ enabled: true, host: '127.0.0.1', port });
+    await waitForEvent(() => lease.revokeRequested);
+    assert.equal(lease.revokeReason, 'disconnected');
+    activeSocket?.destroy();
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test('validates finite positive integer port and vramMb without escaping optional fallback', async () => {
+  const badConfigs = [
+    { enabled: true, port: NaN },
+    { enabled: true, port: 'not-a-port' },
+    { enabled: true, port: 0 },
+    { enabled: true, port: -1 },
+    { enabled: true, port: 65536 },
+    { enabled: true, port: 7781.5 },
+    { enabled: true, port: 7781, vramMb: NaN },
+    { enabled: true, port: 7781, vramMb: Infinity },
+    { enabled: true, port: 7781, vramMb: 0 },
+    { enabled: true, port: 7781, vramMb: -500 },
+    { enabled: true, port: 7781, vramMb: 12.5 },
+  ];
+  for (const cfg of badConfigs) {
+    // optional: true falls back cleanly to null lease.
+    const out = await withVramLease({ ...cfg, optional: true }, async (lease) => {
+      assert.equal(lease, null);
+      return 'fallback';
+    });
+    assert.equal(out, 'fallback', `expected fallback for ${JSON.stringify(cfg)}`);
+
+    // optional: false rejects cleanly with INVALID_CONFIG RangeError.
+    await assert.rejects(
+      () => withVramLease({ ...cfg, optional: false }, async () => 'nope'),
+      (err) => err instanceof RangeError && err.vramLeaseCode === 'INVALID_CONFIG',
+      `expected RangeError INVALID_CONFIG for ${JSON.stringify(cfg)}`,
+    );
+
+    // Direct acquireVramLease rejects asynchronously (no sync throw).
+    await assert.rejects(
+      acquireVramLease(cfg),
+      (err) => err instanceof RangeError && err.vramLeaseCode === 'INVALID_CONFIG',
+      `expected async RangeError for ${JSON.stringify(cfg)}`,
+    );
+  }
+});
