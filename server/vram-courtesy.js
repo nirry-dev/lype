@@ -182,9 +182,7 @@ export function acquireVramLease(cfg, opts = {}) {
         socket.once('error', done);
         if (socket.writable) {
           try {
-            socket.end(encodeMsg({ op: 'release' }), () => {
-              if (!socket.destroyed) socket.destroy();
-            });
+            socket.end(encodeMsg({ op: 'release' }));
           } catch {
             socket.destroy();
             done();

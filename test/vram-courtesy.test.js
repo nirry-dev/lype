@@ -561,8 +561,10 @@ test('validates finite positive integer port and vramMb without escaping optiona
 });
 
 test('top-level await withVramLease settles release cleanly with exit code 0', async () => {
+  const brokerErrors = [];
   const broker = await startMockBroker((socket, msg) => {
     if (msg.op === 'acquire') {
+      socket.on('error', (err) => brokerErrors.push(err));
       socket.write(`${JSON.stringify({ event: 'granted', lease_id: 'L-tla', total_mb: 16384 })}\n`);
     } else if (msg.op === 'release') {
       setTimeout(() => {
@@ -594,6 +596,8 @@ test('top-level await withVramLease settles release cleanly with exit code 0', a
     assert.equal(result.status, 0, `expected exit 0, got ${result.status}; stderr=${result.stderr}`);
     assert.doesNotMatch(result.stderr, /unsettled top-level await/i);
     assert.deepEqual(JSON.parse(result.stdout.trim()), { id: 'L-tla', vramMb: 4096, totalMb: 16384 });
+    assert.deepEqual(brokerErrors, [], 'expected graceful TCP FIN without ECONNRESET on broker');
+    assert.deepEqual(broker.events.map((e) => e.op), ['acquire', 'release']);
   } finally {
     await broker.close();
   }
