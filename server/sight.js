@@ -7,8 +7,18 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT } from './config.js';
+import { killProcessTree } from './proc.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const activeProcs = new Set();
+
+/** Terminate any in-flight headless browser capture subprocess trees. */
+export function abortActiveCaptures() {
+  const procs = [...activeProcs];
+  activeProcs.clear();
+  for (const p of procs) killProcessTree(p);
+  return procs.length;
+}
 
 /** Canonical posed camera presets for multi-angle 3D architectural inspection. */
 export const CANONICAL_VIEWS = {
@@ -83,6 +93,7 @@ export async function capture({ url, browser = '', profile, width = 1280, height
     ],
     { stdio: 'ignore', windowsHide: true },
   );
+  activeProcs.add(proc);
   const until = Date.now() + timeoutMs;
   let ws = null;
   try {
@@ -144,7 +155,8 @@ export async function capture({ url, browser = '', profile, width = 1280, height
     try {
       ws?.close();
     } catch {}
-    proc.kill();
+    activeProcs.delete(proc);
+    killProcessTree(proc);
     await Promise.race([new Promise((r) => proc.once('exit', r)), sleep(5000)]);
   }
 }

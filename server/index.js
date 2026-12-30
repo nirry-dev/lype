@@ -167,7 +167,7 @@ setInterval(() => {
   for (const res of clients) res.write(': keep-alive\n\n');
 }, 25000).unref();
 setInterval(async () => {
-  if ((!clients.size && !relay) || life.busy) return;
+  if ((!clients.size && !relay) || life.busy || life.paused) return;
   life.lastSenses = await readSenses(new Date(), { sample: false });
   broadcast('senses', life.lastSenses);
 }, 20000).unref();
@@ -440,7 +440,7 @@ server.listen(cfg.port, cfg.host, () => {
   if (cfg.pals.list.length) {
     // Its pals' outboxes are fetched now and then (never in the middle of a thought); what it writes leaves at night.
     console.log(`  pals:   ${cfg.pals.list.length} (pen pal mail ${life.palMode()})`);
-    const poll = () => (life.busy ? setTimeout(poll, 120000) : life.pollPals().catch((err) => console.error(`pen pals: ${err.message}`)));
+    const poll = () => (life.paused ? undefined : life.busy ? setTimeout(poll, 120000) : life.pollPals().catch((err) => console.error(`pen pals: ${err.message}`)));
     setTimeout(poll, 30000);
     setInterval(poll, cfg.pals.pollMinutes * 60000).unref();
   }

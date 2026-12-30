@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ruleReason } from './moderation.js';
+import { killProcessTree } from './proc.js';
 
 /** What is said about who made it, on the sign of a thing with something made in it. */
 export const MADE_BY = 'Made from its words by FLUX.2 klein (drawing) and TripoSR (shape).';
@@ -23,6 +24,9 @@ export class Maker {
     this.cfg = cfg.maker || {};
     this.store = store;
     this.dir = store.path('made');
+    this.activeChild = null;
+    this.activeEntry = null;
+    this.abortReason = null;
   }
 
   get enabled() {
@@ -73,21 +77,41 @@ export class Maker {
     return Object.fromEntries(ids.map((id) => [id, this.read(id)]).filter(([, e]) => e).map(([id, e]) => [id, { describe: e.describe, status: e.status, dims: e.dims || null }]));
   }
 
-  /** Makes one thing that is waiting (the oldest). Resolves to the entry as it ends: made, or failed with why. */
+  /** Abort any in-flight maker subprocess tree so pausing/stopping never orphans a GPU job. */
+  abort(reason = 'paused') {
+    if (!this.activeChild) return false;
+    this.abortReason = reason;
+    return killProcessTree(this.activeChild);
+  }
+
+  /** Makes one thing that is waiting (the oldest). Resolves to the entry as it ends: made, waiting (aborted), or failed with why. */
   async makeOne() {
     const entry = this.waiting()[0];
     if (!entry) return null;
+    this.activeEntry = entry;
+    this.abortReason = null;
     this.write({ ...entry, status: 'making', started: new Date().toISOString() });
     const out = join(this.dir, `${entry.id}.bin`);
     const result = await new Promise((resolve) => {
       const child = spawn(this.cfg.python, [this.cfg.script, '--describe', entry.describe, '--out', out], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      this.activeChild = child;
       let text = '';
       child.stdout.on('data', (d) => (text += d));
       child.stderr.on('data', () => {}); // its progress; only the last line of stdout matters
-      const timer = setTimeout(() => child.kill(), (this.cfg.timeoutMinutes || 15) * 60000);
-      child.on('error', (err) => (clearTimeout(timer), resolve({ ok: false, error: err.message })));
-      child.on('close', (code) => {
+      const timer = setTimeout(() => killProcessTree(child), (this.cfg.timeoutMinutes || 15) * 60000);
+      const cleanup = () => {
         clearTimeout(timer);
+        if (this.activeChild === child) {
+          this.activeChild = null;
+          this.activeEntry = null;
+        }
+      };
+      child.on('error', (err) => {
+        cleanup();
+        resolve({ ok: false, error: err.message });
+      });
+      child.on('close', (code) => {
+        cleanup();
         const last = text.trim().split('\n').pop() || '';
         try {
           resolve(JSON.parse(last));
@@ -96,6 +120,13 @@ export class Maker {
         }
       });
     });
+    if (this.abortReason) {
+      const reason = this.abortReason;
+      this.abortReason = null;
+      const reverted = { ...entry, status: 'waiting' };
+      this.write(reverted);
+      return { ...reverted, aborted: true, reason };
+    }
     const done = result.ok
       ? { ...entry, status: 'made', made: new Date().toISOString(), dims: result.dims, faces: result.faces }
       : { ...entry, status: 'failed', error: String(result.error || 'unknown').slice(0, 300), tries: (entry.tries || 0) + 1 };

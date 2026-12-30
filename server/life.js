@@ -23,7 +23,7 @@ import { PrefrontalClient, buildTabularFeatures, evaluatePrefrontalTrigger, form
 import { readSenses } from './senses.js';
 import { pad } from './store.js';
 import { CARD, addWish, answerWish, cardOf, coBuildMonument, emptyValleyWorld, emptyWorld, findThing, foundQuarter, inheritWorld, namedThing, photoWish, placeBridge, placeLandmark, placeNear, placeSharedPlaza, quarterSpot, recordFootstep, remembered, untoldAnswers, upgradeWorldToValley, weather } from './world.js';
-import { capture as capturePlace, captureMultiView, profileFor } from './sight.js';
+import { capture as capturePlace, captureMultiView, profileFor, abortActiveCaptures } from './sight.js';
 
 /** Everything one life is made of on disk. When it dies, these are put away together, whole, and stay replayable. */
 const LIFE_FILES = ['state.json', 'letters.json', 'journal.json', 'chain.json', 'cycles', 'nights', 'works', 'returns'];
@@ -263,6 +263,7 @@ export class Life extends EventEmitter {
     this.state.lastAlive = new Date().toISOString();
     this.saveState();
     this.heartbeat = setInterval(() => {
+      if (this.paused && !this.busy) return;
       this.state.lastAlive = new Date().toISOString();
       this.saveState();
     }, 60000);
@@ -277,13 +278,15 @@ export class Life extends EventEmitter {
       this.neighborTimer = setInterval(() => this.readNeighbor(), 5 * 60000);
       this.cardTimer.unref?.();
       this.neighborTimer.unref?.();
-      this.readCard();
-      this.readNeighbor();
-      setTimeout(() => this.readNeighbor(), 30000).unref?.(); // in case its neighbour was only just starting too
+      if (!this.paused) {
+        this.readCard();
+        this.readNeighbor();
+        setTimeout(() => this.readNeighbor(), 30000).unref?.(); // in case its neighbour was only just starting too
+      }
     }
     if (this.state.power?.full && Date.now() >= Date.parse(this.state.power.until)) this.setPower(false, { why: 'while it was switched off' });
     else if (this.cfg.power.full && !this.state.power?.full) this.setPower(true);
-    this.moments.start();
+    if (!this.paused) this.moments.start();
   }
 
   /**
@@ -576,7 +579,7 @@ export class Life extends EventEmitter {
   /** Fetches the outboxes of the creatures its keeper listed and puts any letter addressed to it in its letter box. */
   async pollPals(fetchJson = fetchPalJson) {
     const s = this.state;
-    if (!s || this.palMode() === 'paused' || this.polling) return [];
+    if (!s || this.paused || this.palMode() === 'paused' || this.polling) return [];
     this.polling = true;
     const got = [];
     try {
@@ -756,6 +759,8 @@ export class Life extends EventEmitter {
     clearInterval(this.cardTimer);
     clearInterval(this.neighborTimer);
     this.moments.stop();
+    this.maker.abort('stopped');
+    abortActiveCaptures();
     if (this.state) {
       this.state.lastAlive = new Date().toISOString();
       this.saveState();
@@ -881,13 +886,31 @@ export class Life extends EventEmitter {
 
   pause() {
     this.paused = true;
-    if (!this.busy) this.setPhase('paused');
+    this.moments.stop();
+    this.maker.abort('paused');
+    if (!this.busy) {
+      abortActiveCaptures();
+      this.setPhase('paused');
+    }
+    if (this.state) {
+      this.state.lastAlive = new Date().toISOString();
+      this.saveState();
+    }
     this.schedule();
   }
 
   resume() {
     this.paused = false;
+    if (this.state) {
+      this.state.lastAlive = new Date().toISOString();
+      this.saveState();
+    }
     if (!this.busy) this.setPhase('quiet');
+    this.moments.start();
+    if (this.housemates().length) {
+      this.readCard();
+      this.readNeighbor();
+    }
     this.schedule(3000);
   }
 
@@ -972,6 +995,7 @@ export class Life extends EventEmitter {
    * its next wake. It is told, at that wake, that what it described now stands where it put it.
    */
   async makeWaiting() {
+    if (this.paused) return;
     const next = this.maker.enabled && this.brain.loaded && this.maker.waiting()[0];
     if (!next) return;
     const ours = new Set([this.cfg.brain.model, this.cfg.brain.eyes, ...(this.cfg.courtesy.household || [])].filter(Boolean));
@@ -981,8 +1005,10 @@ export class Life extends EventEmitter {
     if (senses.gpu && senses.gpu.util > this.cfg.courtesy.maxGpuBusy) return; // the card is working for someone
     for (const m of onCard) await this.brain.unload(m);
     for (let i = 0; i < 30 && (await this.brain.loaded()).length; i++) await new Promise((r) => setTimeout(r, 500));
+    if (this.paused) return;
     this.setPhase('making', next.describe);
     const done = await this.maker.makeOne();
+    if (done?.aborted || done?.status === 'waiting') return;
     if (done?.status === 'made') {
       const where = this.state.world.things.find((t) => t.form?.parts.some((p) => p.made === done.id));
       this.notes.push(`Something you asked to be made has been made: "${done.describe}". It stands ${where ? `in "${where.name}"` : 'in your place'}, where you put it. You cannot see it; another model drew it from your words and a third made it solid.`);
@@ -1024,8 +1050,8 @@ export class Life extends EventEmitter {
       await this.screenLetters();
       await this.wishErrands();
       await this.runCycle(senses);
-      if (this.state.cycle - this.state.lastNightCycle >= this.cfg.rhythm.nightEvery) await this.runNight();
-      await this.makeWaiting();
+      if (!this.paused && this.state.cycle - this.state.lastNightCycle >= this.cfg.rhythm.nightEvery) await this.runNight();
+      if (!this.paused) await this.makeWaiting();
       return { ok: true };
     } catch (err) {
       this.state.stats.faltered++;
@@ -1152,6 +1178,7 @@ export class Life extends EventEmitter {
 
   /** Who has the card right now: it ("self"), a pal it shares the card with ("pal", by name), nobody, or someone else. */
   async readCard() {
+    if (this.paused) return this.card;
     let card;
     try {
       const p = await this.brain.presence();
@@ -1178,6 +1205,7 @@ export class Life extends EventEmitter {
    * live with the pal.
    */
   async readNeighbor() {
+    if (this.paused) return this.neighbor;
     const mate = this.housemates()[0];
     const url = mate?.url.replace(/\/api\/outbox$/, '/api/world');
     if (!url || !palUrlOk(url)) return this.neighbor;
@@ -2342,14 +2370,14 @@ export class Life extends EventEmitter {
    */
   async raise(memory, title) {
     const s = this.state;
-    if (this.busy || namedThing(s.world, title)) return null;
+    if (this.busy || this.paused || namedThing(s.world, title)) return null;
     const system = mind.systemPrompt(s, this.cfg);
     const street = await this.streetOffer(`${title}: ${memory.text}`);
     const raw = await this.brain.complete({ kind: 'raise', system, user: mind.raisePrompt(title, memory.text, s.world, street), maxTokens: 500, temperature: 0.7, schema: mind.raiseSchema(s.world, street) });
-    if (this.busy) return null;
+    if (this.busy || this.paused) return null;
     const r = mind.readRaise(raw.text, s.world, street);
     const form = await this.shape(system, title, `${memory.text} ${r.plaque}`, { kind: r.kind });
-    if (this.busy || !form || namedThing(s.world, title)) return null;
+    if (this.busy || this.paused || !form || namedThing(s.world, title)) return null;
     const n = s.cycle;
     if (!r.plaque) return null; // it changed its mind
     const spot = r.quarter || r.found ? quarterSpot(s.world, r.quarter || { id: null }, `${n}|${title}`) : placeNear(s.world, CARD, `${n}|${title}`);

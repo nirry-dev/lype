@@ -79,6 +79,10 @@ export class Moments {
 
   schedule(ms) {
     clearTimeout(this.timer);
+    if (this.life.paused) {
+      this.timer = null;
+      return;
+    }
     const jitter = this.life.cfg.rhythm.jitter ?? 0.2;
     const base = this.full ? FULL_GAP : this.every;
     this.timer = setTimeout(() => this.tick(), ms ?? base * (1 + (Math.random() * 2 - 1) * jitter));
@@ -93,7 +97,7 @@ export class Moments {
       // a moment that goes wrong is only a moment missed
       console.error(`a moment went wrong: ${err.message}`);
     } finally {
-      if (this.enabled) this.schedule();
+      if (this.enabled && !this.life.paused) this.schedule();
     }
   }
 
@@ -199,11 +203,11 @@ export class Moments {
         life.emit('status', life.status());
         const res = await life.brain.complete({ kind: 'muse', system, user: mind.musePrompt(ctx), maxTokens: 140, temperature: 0.85, onToken: (t) => life.emit('stream', { kind: 'muse', delta: t }) });
         ctx.mused = mind.cleanProse(res.text, 500);
-        if (life.busy) return null;
+        if (life.busy || life.paused) return null;
       }
       const raw = await life.brain.complete({ kind: 'moment', system, user: mind.momentPrompt(ctx), maxTokens: ctx.bring.length || ctx.raise ? 150 : 90, temperature: 0.9, schema: mind.momentSchema(places, ctx.bring, ctx.raise) });
-      // the cycle may have begun while it thought: the cycle has the body now
-      if (life.busy) return null;
+      // the cycle may have begun (or life paused) while it thought
+      if (life.busy || life.paused) return null;
       const read = mind.readMoment(raw.text, places, ctx.bring, ctx.raise);
       // what it already said lately, said again in other words, is left unsaid ("The curve holds" after "The curve is
       // still holding": by meaning, rewordings of one thought sit at 0.92 and up, something new below 0.9)
@@ -214,7 +218,7 @@ export class Moments {
       const set = read.bring ? this.setDown(at, read.bring, { why: read.why, say: read.say }) : null;
       if (ctx.raise) s.raiseOffered = new Date().toISOString(); // offered and answered: not offered again for a while, either way
       const raised = read.raise ? await life.raise(ctx.raise, read.raise).catch((err) => (console.error(`raising "${read.raise}" failed: ${err.message}`), null)) : null;
-      if (life.busy) return null;
+      if (life.busy || life.paused) return null;
       return this.record({ at: raised?.thing ?? at, doing: read.doing, say: read.say, time: senses.time, thought: ctx.mused, ...set, ...(raised ? { raised: raised.raised, quarter: raised.quarter } : {}) });
     } finally {
       this.musing = null;
