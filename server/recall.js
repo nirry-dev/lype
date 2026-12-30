@@ -94,17 +94,25 @@ export class Recall {
     for (const m of list) this.add({ id: `f:${m.id}`, kind: 'forgotten', cycle: m.forgottenAt ?? m.born ?? 0, at: null, text: `Something you no longer remember: "${quote(m.text, 220)}"` });
   }
 
-  /** What the present is, said for the model of meaning: each letter (with who wrote it), and the thing it is by. */
-  queries({ letters = [], place = null }) {
-    return [...letters.map((l) => `${l.from}: ${l.text}`), ...letters.filter((l) => l.seen).map((l) => l.seen), ...(place ? [`${place.name}: ${place.plaque || ''}`] : [])];
+  /** What the present is, said for the model of meaning: letters, active place, workbench field notes, neighbor builds, and (on mail-free cycles) latest diary. */
+  queries({ letters = [], place = null, workbench = [], recentThought = '', neighbor = [] } = {}) {
+    const out = [
+      ...letters.map((l) => `${l.from}: ${l.text}`),
+      ...letters.filter((l) => l.seen).map((l) => l.seen),
+      ...(place ? [`${place.name}: ${place.plaque || ''}`] : []),
+      ...(workbench || []).map((f) => `${f.title}: ${f.description || f.query || ''}`),
+      ...(neighbor || []).slice(0, 3).map((t) => `${t.name}: ${t.plaque || ''}`),
+    ];
+    if (!letters.length && recentThought) out.push(String(recentThought).slice(0, 220));
+    return out;
   }
 
   /** Read what the model of meaning needs for a cue (everything new since last time). Never throws. */
-  async prepare({ letters = [], place = null, avoid = [] }) {
+  async prepare({ letters = [], place = null, workbench = [], recentThought = '', neighbor = [], avoid = [] } = {}) {
     const m = this.meaning;
     if (!m?.up) return;
     await m.ensure(this.items.map((it) => it.text), 'document');
-    await m.ensure(this.queries({ letters, place }), 'query');
+    await m.ensure(this.queries({ letters, place, workbench, recentThought, neighbor }), 'query');
     await m.ensure([...avoid, ...this.items.map((it) => body(it.text))]);
   }
 
@@ -124,10 +132,10 @@ export class Recall {
   }
 
   /**
-   * What the present calls up: from the letters it is reading (who wrote them weighs most), and the thing it is by.
-   * `cycle` is the cycle about to begin; `avoid` is text it already dwells on (its shelves, its recent diary).
+   * What the present calls up: from letters, standing place, workbench field notes, neighbor builds, and (when mail-free)
+   * recent thought — never what it already dwells on (its shelves, its recent diary).
    */
-  cue({ letters = [], place = null, cycle, avoid = [], seen = {}, dwell = new Set() }) {
+  cue({ letters = [], place = null, workbench = [], recentThought = '', neighbor = [], cycle, avoid = [], seen = {}, dwell = new Set() }) {
     const want = new Map();
     // what its thoughts are full of lately (`dwell`) calls nothing up, and what is mostly that stays where it is
     const add = (text, weight) => {
@@ -142,7 +150,17 @@ export class Recall {
       add(place.name, 2);
       add(place.plaque, 0.8);
     }
-    const meant = this.byMeaning({ letters, place });
+    for (const f of workbench || []) {
+      add(f.title, 1.8);
+      add(f.query, 1.2);
+      add(f.description, 1.0);
+    }
+    for (const t of (neighbor || []).slice(0, 3)) {
+      add(t.name, 1.2);
+      add(t.plaque, 0.7);
+    }
+    if (!letters.length && recentThought) add(recentThought, 1.1);
+    const meant = this.byMeaning({ letters, place, workbench, recentThought, neighbor });
     if (!want.size && !meant.size) return [];
     const reading = new Set(letters.map((l) => l.id));
     const N = this.items.length;

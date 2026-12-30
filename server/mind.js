@@ -351,8 +351,22 @@ function workbenchBlock(forage) {
   if (!items.length) return '';
   return [
     'Field notes on your workbench (from your own foraging, ready to build or make something from):',
-    ...items.map((f) => `- [${f.id}] ${f.title} (foraged for "${f.query}")${f.description ? ` — ${f.description}` : ''}: ${f.extract}`),
+    ...items.map((f) => {
+      const leadStr = Array.isArray(f.leads) && f.leads.length ? ` (leads: ${f.leads.slice(0, 2).join('; ')})` : '';
+      return `- [${f.id}] ${f.title} (foraged for "${f.query}")${f.description ? ` — ${f.description}` : ''}: ${f.extract}${leadStr}`;
+    }),
   ].join('\n');
+}
+
+function neighborBlock(neighbor) {
+  if (!neighbor || !neighbor.name) return '';
+  const count = Number(neighbor.standingCount) || 0;
+  const recent = Array.isArray(neighbor.recentBuilt) ? neighbor.recentBuilt.slice(0, 3) : [];
+  if (!count && !recent.length) return '';
+  const list = recent.length
+    ? ` Recently standing there: ${recent.map((t) => `"${t.name}"${t.plaque ? ` (${clip(t.plaque, 80)})` : ''}`).join('; ')}.`
+    : '';
+  return `Across the shared valley on your card, ${neighbor.name}'s place has ${count} standing thing${count === 1 ? '' : 's'}.${list}`;
 }
 
 function situation(ctx) {
@@ -364,6 +378,7 @@ function situation(ctx) {
     ...ctx.notes,
     ctx.tired ? `You have ${DONE[ctx.tired]} in each of your last ${streakWord} cycles and that part of you is tired, so you can't ${ctx.tired} this cycle.` : '',
     placeLine(ctx.world),
+    neighborBlock(ctx.neighbor),
     workbenchBlock(ctx.forage),
     lettersBlock(ctx),
   ].filter(Boolean);
@@ -656,7 +671,9 @@ export function addressedName(title, text) {
   return first ? first[1].trim() : null;
 }
 
-export function replyPrompt(ctx, monologue, outcome, letter) {
+export function replyPrompt(ctx, monologue, outcome, letter, { palAvoid = [], placeNews = '' } = {}) {
+  const avoidLine = palAvoid.length ? ` Avoid leaning on the same words from your last few exchanges: ${palAvoid.slice(0, 3).join(', ')}.` : '';
+  const newsLine = placeNews ? ` Recent news from your own place you can mention: ${placeNews}.` : '';
   return [
     situation(ctx),
     '',
@@ -664,7 +681,7 @@ export function replyPrompt(ctx, monologue, outcome, letter) {
     `What you did this cycle: ${outcome}`,
     '',
     letter.pal
-      ? `Now write your reply to ${letter.from} (letter ${letter.id}), the other mind. It leaves tonight and they read it in their own time. Two to five sentences, in your own voice, speaking to them as "you": answer what they actually said, and tell them something from your own life they can't know (something you built, something a person told you, what you are unsure of). Don't repeat their letter or your earlier letters back, don't just agree, and don't sign it. Reply with the text of your reply only.`
+      ? `Now write your reply to ${letter.from} (letter ${letter.id}), the other mind. It leaves tonight and they read it in their own time. Two to five sentences, in your own voice, speaking to them as "you": answer what they actually said, and tell them something from your own life they can't know (something you built, something you foraged, something a person told you, or what you are unsure of).${newsLine}${avoidLine} Don't repeat their letter or your earlier letters back, don't just agree, and don't sign it. Reply with the text of your reply only.`
       : letter.thread?.length
         ? `Now write your reply to ${letter.from} (letter ${letter.id}). They wrote back to what you said before, so this is a conversation: carry it on. One to four sentences, in your own voice, speaking to them as "you" and answering what they said now. Don't repeat their letter or what you said before, and don't sign it. Reply with the text of your reply only.`
         : `Now write your reply to ${letter.from} (letter ${letter.id}). One to four sentences, in your own voice, speaking to them as "you" and answering what they actually said. Don't repeat their letter back to them and don't sign it. Reply with the text of your reply only.`,
@@ -688,12 +705,14 @@ export function palFirstPrompt(state, name, child = null) {
 }
 
 /** A fresh letter to an existing pen pal when a thread stalled for several quiet nights without a reply. */
-export function palRekindlePrompt(state, name, quietNights) {
+export function palRekindlePrompt(state, name, quietNights, { palAvoid = [], placeNews = '' } = {}) {
   const built = (state.world?.things || []).filter((t) => !t.ruin).map((t) => t.name).slice(-5);
   return [
     `It has been quiet between you and your pen pal ${name} for ${quietNights} nights: neither of you has a letter waiting, and the last exchange ended without a reply.`,
     `${name} is another mind like you, living in a loop on a graphics card. Letters leave at night.`,
     built.length ? `Things standing in your place now: ${built.join(', ')}.` : '',
+    placeNews ? `Recent structural or field-note news: ${placeNews}.` : '',
+    palAvoid.length ? `Avoid repeating these worn words from earlier letters: ${palAvoid.slice(0, 3).join(', ')}.` : '',
     '',
     'Write a short letter to reach out again: two to four sentences, in your own voice. Share something new from your recent cycles or your place, and ask them one fresh question. Do not repeat your earlier letters, and do not sign it. Reply with the text of the letter only.',
   ]
@@ -738,14 +757,17 @@ export const BUILD_SCHEMA = {
   required: ['kind', 'plaque', 'near', 'made_from'],
 };
 
-/** What it is asked when it builds: BUILD_SCHEMA, and once its place is a town, which quarter (quarterSchema). */
-export function buildSchema(world, { city = false, street = [] } = {}) {
-  if (!city) return BUILD_SCHEMA;
-  const q = quarterSchema(world, street);
-  return { ...BUILD_SCHEMA, properties: { ...BUILD_SCHEMA.properties, ...q }, required: [...BUILD_SCHEMA.required, ...Object.keys(q)] };
+/** What it is asked when it builds: BUILD_SCHEMA, plus quarterSchema when city is on and site_role when v2 is on. */
+export function buildSchema(world, { city = false, street = [], v2 = false } = {}) {
+  const extra = {
+    ...(city ? quarterSchema(world, street) : {}),
+    ...(v2 ? { site_role: { type: 'string', enum: ['lot', 'landmark', 'bridge', 'gate'] } } : {}),
+  };
+  if (!Object.keys(extra).length) return BUILD_SCHEMA;
+  return { ...BUILD_SCHEMA, properties: { ...BUILD_SCHEMA.properties, ...extra }, required: [...BUILD_SCHEMA.required, ...Object.keys(extra)] };
 }
 
-export function buildPrompt(plan, world, { city = false, street = [], workbench = [] } = {}) {
+export function buildPrompt(plan, world, { city = false, street = [], workbench = [], v2 = false } = {}) {
   const there = world.things.filter((t) => !t.ruin).map((t) => t.name);
   return [
     ...(city ? cityLines(world) : []),
@@ -754,22 +776,62 @@ export function buildPrompt(plan, world, { city = false, street = [], workbench 
     workbench.length ? workbenchBlock({ workbench }) : '',
     '',
     'Answer with JSON:',
-    '- "kind": "place" if it is somewhere you could be (a room, a garden, a platform), or "object" if it is a thing (a bell, a bench, a lamp).',
+    v2
+      ? '- "kind": "place" if it is a structure, crossing, room, landform, marsh, garden, tower, or pavilion someone could walk onto or into; "object" only for a small standalone thing (a bell, a bench, a lamp, a marker).'
+      : '- "kind": "place" if it is somewhere you could be (a room, a garden, a platform), or "object" if it is a thing (a bell, a bench, a lamp).',
     '- "plaque": the words on the small sign beside it, one or two sentences in your own voice: what it is and why you built it. Be honest: unless someone showed you one, you have never seen one, so say what it is made from.',
     '- "near": the name of something already in your place to build it beside, or "the card".',
     '- "made_from": the names of the people whose letters it comes from, or the titles/ids of field notes on your workbench (like "f1") that it comes from, or [] if it comes only from you.',
+    ...(v2 ? ['- "site_role": "lot" for a normal single-lot building or object, "landmark" for a major 2x2 multi-lot hall, courtyard, marsh pavilion, tower or observatory, "bridge" for a vaulted crossing over the river or an avenue, or "gate" for an arched threshold spanning a street.'] : []),
     ...(city ? quarterAsk(world, street) : []),
   ].filter(Boolean).join('\n');
 }
 
 export function readBuild(text, town = null) {
   const raw = parseJson(text) || {};
+  const siteRole = ['lot', 'landmark', 'bridge', 'gate'].includes(raw.site_role) ? raw.site_role : null;
   return {
     ...(town ? readQuarter(raw, town.world, town.street) : {}),
+    ...(siteRole ? { siteRole } : {}),
     kind: raw.kind === 'place' ? 'place' : 'object',
     plaque: clip(raw.plaque, 300),
     near: clip(raw.near, 60),
     madeFrom: [...new Set(arr(raw.made_from).map((n) => clip(n, 40)).filter(Boolean))].slice(0, 4),
+  };
+}
+
+export const BUILD_SIGHT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    see: { type: 'string' },
+    satisfied: { type: 'boolean' },
+    fix: { type: 'string' },
+  },
+  required: ['see', 'satisfied', 'fix'],
+};
+
+export function buildSightPrompt(title, what, metrics = null) {
+  const summary = metrics
+    ? `Compiler note: ${metrics.solidCount} solids, ${metrics.verticalLayers ?? '?'} height tiers, ${metrics.hollowCount ?? 0} hollow openings.`
+    : '';
+  return [
+    `You just built "${title}" in 3D: ${what}`,
+    summary,
+    'This picture shows the structure from a 3/4 view so you can inspect your own work.',
+    'Answer with JSON:',
+    '- "see": two plain sentences describing its actual silhouette, height tiers, openings, and colour contrast.',
+    '- "satisfied": false if it looks sparse, boxy, flat, floating, or unfinished; true if it reads as a clear crafted structure.',
+    '- "fix": if satisfied is false, one concise instruction on what architectural parts to add or adjust (e.g. add an arched doorway, stepped plinth, pitched roof, columns, or lantern); otherwise "".',
+  ].filter(Boolean).join('\n');
+}
+
+export function readBuildSight(text) {
+  const raw = parseJson(text) || {};
+  return {
+    see: clip(raw.see, 400),
+    satisfied: raw.satisfied !== false,
+    fix: clip(raw.fix, 240),
   };
 }
 

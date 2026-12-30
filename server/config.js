@@ -52,6 +52,19 @@ const DEFAULTS = {
     // The browser that draws its place for it, with no window (Edge or Chrome); "" finds one where they install.
     browser: '',
     keep: 7, // how many nights' pictures it keeps
+    critiqueBuilds: false, // opt-in post-build multi-view visual critique & refine pass
+  },
+  prefrontal: {
+    // Opt-in local loopback intuition & spatial-ranking sidecar (disabled by default; graceful no-op when offline).
+    enabled: false,
+    url: '',
+    timeoutMs: 1200,
+    agentSlot: 0,
+    rutStreakTrigger: 3,
+    affectGapTrigger: 0.32,
+    oodTrigger: 2.1,
+    architectRank: true,
+    nightUpdate: true,
   },
   world: {
     // Opt-in v2 architectural & spatial world engine (31x23 terraced river valley, 0.25-step precision, hollow physics,

@@ -351,6 +351,35 @@ export function desirePaths(world, { minTraffic = 3 } = {}) {
 }
 
 /**
+ * Locate an open shared plaza lot (e.g. `plaza-west` / `plaza-east`) for multi-builder landmark co-construction.
+ */
+export function placeSharedPlaza(world, { preferId = null } = {}) {
+  const plazas = world?.plazas || [];
+  if (!plazas.length) return null;
+  const taken = occupiedTiles(world);
+  const ordered = preferId ? [...plazas.filter((p) => p.id === preferId), ...plazas.filter((p) => p.id !== preferId)] : plazas;
+  for (const p of ordered) {
+    const [sw, sd] = normalizeSpan(p.span || [2, 2]);
+    let free = true;
+    for (let dx = 0; dx < sw && free; dx++) {
+      for (let dy = 0; dy < sd && free; dy++) {
+        if (taken.has(`${p.x + dx},${p.y + dy}`)) free = false;
+      }
+    }
+    if (free) {
+      return {
+        x: p.x,
+        y: p.y,
+        span: [sw, sd],
+        plazaId: p.id,
+        elevation: lotElevation(p.x, p.y, world, [sw, sd]),
+      };
+    }
+  }
+  return null;
+}
+
+/**
  * Multi-builder co-construction: a housemate or neighbor contributes parts/wings to a shared monument,
  * preserving full provenance (`coBuilders`) and settling the combined 3D form cleanly without overwriting prior craft.
  */

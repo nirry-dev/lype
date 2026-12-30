@@ -147,9 +147,33 @@ export function sensation(text) {
   return w.some((x) => NUMBER.test(x)) && w.some((x) => /^(degrees?|gigabytes?|percent|busy|celsius)$/.test(x));
 }
 
-export function strength(m, cycle, halfLife) {
+/**
+ * Effective memory strength accounting for:
+ * - GPU sensation readings fading 2x faster, and
+ * - Load-bearing structural landmark anchors (`anchoredIds` or `m.holds`) decaying 1.65x slower so iconic builds
+ *   don't collapse into ruins in ~60 cycles from transient telemetry clutter.
+ */
+export function strength(m, cycle, halfLife, { anchoredIds = null } = {}) {
   const age = Math.max(0, cycle - (m.touched ?? m.born ?? cycle));
-  return m.weight * 0.5 ** (age / (m.sensation ? halfLife / 2 : halfLife));
+  const isAnchored = Boolean((anchoredIds && anchoredIds.has(m.id)) || (m.holds && m.holds.length));
+  const effHalf = m.sensation ? halfLife / 2 : isAnchored ? halfLife * 1.65 : halfLife;
+  return m.weight * 0.5 ** (age / effHalf);
+}
+
+/**
+ * Bounded surprise-gated salience boost for candidate memories in [0..0.15]:
+ * rewards semantic novelty vs. current shelf contents and high-surprise cycles,
+ * while strictly refusing to boost repetitive GPU temperature/telemetry readings.
+ */
+export function computeSalienceBoost(candidate, shelves, { measured = null, externalSalience = 0 } = {}) {
+  if (!candidate?.text || sensation(candidate.text)) return 0;
+  const allHeld = SHELVES.flatMap((k) => shelves?.[k] || []);
+  const maxKin = allHeld.length ? Math.max(...allHeld.map((m) => kin(m.text, candidate.text))) : 0;
+  let boost = 0;
+  if (maxKin < 0.18) boost += 0.06;
+  if (measured && Number.isFinite(measured.chance) && measured.chance >= 2) boost += 0.04;
+  if (Number.isFinite(externalSalience) && externalSalience > 0) boost += Math.min(0.08, externalSalience);
+  return Math.round(Math.min(0.15, boost) * 1000) / 1000;
 }
 
 export function emptyMemory() {
@@ -172,7 +196,8 @@ export function reinforce(memory, ids, cycle) {
 }
 
 /** Night-time consolidation. Mutates `memory` and returns what happened, for the journal. */
-export function consolidate(memory, cycle, { shelfSize, halfLifeCycles }) {
+export function consolidate(memory, cycle, { shelfSize, halfLifeCycles, anchoredIds = null }) {
+  const str = (m) => strength(m, cycle, halfLifeCycles, { anchoredIds });
   const result = { kept: [], merged: [], forgotten: [], faded: [], lost: [] };
   const forget = (m, shelf, how, extra = {}) => {
     const gone = { ...m, shelf, forgottenAt: cycle, how, ...extra };
@@ -184,7 +209,7 @@ export function consolidate(memory, cycle, { shelfSize, halfLifeCycles }) {
   for (const shelf of SHELVES) for (const m of memory.shelves[shelf]) m.sensation ??= sensation(m.text);
   for (const shelf of SHELVES) {
     memory.shelves[shelf] = memory.shelves[shelf].filter((m) => {
-      if (strength(m, cycle, halfLifeCycles) >= 0.05) return true;
+      if (str(m) >= 0.05) return true;
       result.faded.push(forget(m, shelf, 'faded'));
       return false;
     });
@@ -197,7 +222,7 @@ export function consolidate(memory, cycle, { shelfSize, halfLifeCycles }) {
     const list = memory.shelves[shelf];
     while (list.length > shelfSize) {
       let weakest = list[0];
-      for (const m of list) if (strength(m, cycle, halfLifeCycles) < strength(weakest, cycle, halfLifeCycles)) weakest = m;
+      for (const m of list) if (str(m) < str(weakest)) weakest = m;
       list.splice(list.indexOf(weakest), 1);
       result.forgotten.push(forget(weakest, shelf, 'pushed out'));
     }
@@ -211,7 +236,7 @@ export function consolidate(memory, cycle, { shelfSize, halfLifeCycles }) {
     // the same memory again, or one more about something it already holds enough memories of: the old one grows
     const twin = shelf.find((m) => kin(m.text, c.text) >= TWIN);
     const theme = shelf.filter((m) => kin(m.text, c.text) >= THEME);
-    const into = twin || (theme.length >= THEME_MAX ? theme.reduce((a, b) => (strength(b, cycle, halfLifeCycles) > strength(a, cycle, halfLifeCycles) ? b : a)) : null);
+    const into = twin || (theme.length >= THEME_MAX ? theme.reduce((a, b) => (str(b) > str(a) ? b : a)) : null);
     if (into) {
       into.weight = Math.min(1, Math.max(into.weight, c.weight) + 0.1);
       into.touched = cycle;
@@ -229,6 +254,8 @@ export function consolidate(memory, cycle, { shelfSize, halfLifeCycles }) {
       touches: 0,
       about: c.about || '',
       because: c.because || [],
+      ...(c.holds?.length ? { holds: [...new Set(c.holds)] } : {}),
+      ...(Number.isFinite(c.salience) && c.salience > 0 ? { salience: c.salience } : {}),
       ...(sensation(c.text) ? { sensation: true } : {}),
     });
 
@@ -240,8 +267,8 @@ export function consolidate(memory, cycle, { shelfSize, halfLifeCycles }) {
     }
 
     let weakest = shelf[0];
-    for (const m of shelf) if (strength(m, cycle, halfLifeCycles) < strength(weakest, cycle, halfLifeCycles)) weakest = m;
-    if (c.weight > strength(weakest, cycle, halfLifeCycles)) {
+    for (const m of shelf) if (str(m) < str(weakest)) weakest = m;
+    if (c.weight > str(weakest)) {
       const m = fresh();
       shelf.splice(shelf.indexOf(weakest), 1, m);
       result.forgotten.push(forget(weakest, shelfName, 'pushed out', { by: m.id }));

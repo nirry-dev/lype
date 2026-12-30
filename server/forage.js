@@ -28,11 +28,81 @@ function localIdentityTerms() {
 
 const HOST_TERMS = localIdentityTerms();
 
-const LEAD_PHRASES = /^(?:please\s+)?(?:search(?:\s+the\s+web|\s+online|\s+for)?|look\s+up|forage(?:\s+for)?|find\s+out\s+about|read\s+about|learn\s+about|investigate|query)\s+/i;
+const LEAD_PHRASES = /^(?:please\s+)?(?:(?:i\s+(?:want|would\s+like|need)\s+to|let\s+me)\s+)?(?:search(?:\s+the\s+(?:public\s+)?(?:reference\s+)?(?:archive|web|online))?(?:\s+for)?|look\s+up|forage(?:\s+for)?|find\s+out\s+about|read\s+about|learn\s+about|study|investigate|query)\s+(?:plain\s+(?:facts|notes|field\s+notes)\s+(?:about|on)\s+)?/i;
+const BARE_META_QUERY = /^(?:disambiguation|wikipedia|wikimedia|encyclopedia|reference\s+archive|public\s+archive|article|page|redirect|list\s+of|index)$/i;
+const QUERY_STOP = new Set([
+  'the', 'a', 'an', 'and', 'or', 'but', 'of', 'to', 'in', 'on', 'at', 'for', 'with', 'from', 'into', 'over', 'under',
+  'is', 'are', 'was', 'were', 'be', 'been', 'being', 'how', 'what', 'why', 'when', 'where', 'which', 'that', 'this',
+  'these', 'those', 'their', 'there', 'they', 'them', 'your', 'about', 'would', 'could', 'should', 'can', 'will',
+  'like', 'some', 'more', 'most', 'want', 'need', 'help', 'know', 'learn', 'find', 'tell', 'give', 'plain', 'facts',
+  'notes', 'field', 'real', 'world', 'things', 'thing', 'kind', 'type', 'types', 'used', 'using', 'called', 'make',
+  'makes', 'made', 'does', 'have', 'has', 'had', 'really', 'actually', 'simply', 'just',
+]);
+
+/**
+ * Concept distiller for small models (e.g. 9B) that stuff full prose sentences or meta terms ("disambiguation")
+ * into forage queries. Strips conversational wrappers, drops trailing "(disambiguation)", rejects bare meta words,
+ * and condenses long clauses into 2-6 concrete concept words while preserving proper nouns.
+ */
+export function distillForageQuery(raw) {
+  let q = String(raw ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  q = q.replace(/^["'“”‘’`]+|["'“”‘’`]+$/g, '').trim();
+  q = q.replace(LEAD_PHRASES, '').trim();
+  q = q.replace(/^(?:field\s+notes|plain\s+facts|articles?)\s+(?:on|about)\s+/i, '').trim();
+  q = q.replace(/\s*\(\s*disambiguation\s*\)\s*/gi, ' ').replace(/\s+\bdisambiguation\b\s*$/i, '').trim();
+  q = q.replace(/^["'“”‘’`]+|[?!.;,:"'“”‘’`]+$/g, '').trim();
+
+  if (BARE_META_QUERY.test(q)) {
+    return { ok: false, query: '', reason: 'query was a meta term rather than a concrete topic' };
+  }
+
+  const tokens = q.split(/\s+/).filter(Boolean);
+  if (tokens.length > 7) {
+    // Keep proper noun runs & concrete content words (up to 6 terms), avoiding conversational filler
+    const picked = [];
+    for (const tok of tokens) {
+      const bare = tok.replace(/^[^\p{L}\p{N}-]+|[^\p{L}\p{N}-]+$/gu, '');
+      if (bare.length < 3 || QUERY_STOP.has(bare.toLowerCase()) || /^disambiguation$/i.test(bare)) continue;
+      if (!picked.some((x) => x.toLowerCase() === bare.toLowerCase())) picked.push(bare);
+      if (picked.length >= 6) break;
+    }
+    if (picked.length >= 1) q = picked.join(' ');
+  }
+
+  q = q.replace(/^["'“”‘’`]+|[?!.;,:"'“”‘’`]+$/g, '').trim();
+  if (BARE_META_QUERY.test(q)) {
+    return { ok: false, query: '', reason: 'query was a meta term rather than a concrete topic' };
+  }
+  return { ok: q.length >= 2 && /\p{L}{2,}/u.test(q), query: q, reason: q.length >= 2 ? '' : 'query was empty' };
+}
+
+/** Extract up to 2 concise concrete follow-up research leads from a foraged extract for multi-hop curiosity chains. */
+export function extractFollowUpLeads(title, extract, max = 2) {
+  const stop = new Set([...QUERY_STOP, 'also', 'often', 'usually', 'typically', 'many', 'such', 'other', 'between', 'through', 'during', 'while', 'where', 'before', 'after', 'built', 'form', 'forms', 'shape', 'shaped', 'layer', 'part', 'parts', 'area', 'band', 'side', 'sides', 'both', 'each']);
+  const titleWords = new Set(String(title || '').toLowerCase().split(/\s+/));
+  const phrases = [];
+  // Prefer adjacent two-word technical/architectural/ecological phrases or capitalized proper nouns
+  const clean = String(extract || '').replace(/[()\[\]]/g, ' ');
+  for (const m of clean.matchAll(/\b([A-Z][a-z]{3,}(?:\s+[A-Z][a-z]{3,}){1,2})\b/g)) {
+    const p = m[1].trim();
+    if (!titleWords.has(p.toLowerCase()) && p.toLowerCase() !== String(title || '').toLowerCase()) phrases.push(p);
+  }
+  const words = (clean.toLowerCase().match(/\b[a-z]{5,}\b/g) || []).filter((w) => !stop.has(w) && !titleWords.has(w));
+  const counts = new Map();
+  for (const w of words) counts.set(w, (counts.get(w) ?? 0) + 1);
+  for (const [w] of [...counts].sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)) {
+    if (!phrases.some((p) => p.toLowerCase().includes(w))) phrases.push(w);
+    if (phrases.length >= max * 2) break;
+  }
+  return [...new Set(phrases)].slice(0, max);
+}
 
 /**
  * Outbound LOTO query sanitizer: plain concept/topic words only.
- * Blocks URLs, file paths, IP addresses, emails, key-like tokens, CLI flags, and local host/user identifiers.
+ * Blocks URLs, file paths, IP addresses, emails, key-like tokens, CLI flags, local host/user identifiers, and meta-stubs.
  */
 export function sanitizeForageQuery(raw) {
   let q = String(raw ?? '')
@@ -69,7 +139,9 @@ export function sanitizeForageQuery(raw) {
   // If the model wrote multiple sentences, keep the first concrete clause or question.
   const firstClause = /^([^.!?\n]{3,120})[.!?](?=\s|$)/.exec(q);
   if (firstClause) q = firstClause[1].trim();
-  q = q.replace(/^["'“”‘’`]+|[?!.;,:"'“”‘’`]+$/g, '').trim();
+  const distilled = distillForageQuery(q);
+  if (!distilled.ok) return { ok: false, query: '', reason: distilled.reason };
+  q = distilled.query;
   if (q.length > MAX_QUERY_LEN) q = q.slice(0, MAX_QUERY_LEN).replace(/\s+\S*$/, '').trim();
 
   if (q.length < 2 || !/\p{L}{2,}/u.test(q)) {
@@ -170,6 +242,7 @@ function mockForageResult(query, maxChars) {
   const title = scrubForagedText(hit.title, 100);
   const description = scrubForagedText(hit.description, 140);
   const extract = scrubForagedText(hit.extract, maxChars);
+  const leads = extractFollowUpLeads(title, extract);
   const slug = encodeURIComponent(title.replace(/\s+/g, '_'));
   return {
     ok: true,
@@ -177,6 +250,7 @@ function mockForageResult(query, maxChars) {
     title,
     description,
     extract,
+    leads,
     source: 'wikipedia',
     url: `https://en.wikipedia.org/wiki/${slug}`,
     sha256: sha256(`${title}\n${extract}`),
@@ -196,9 +270,10 @@ function safeWikiUrl(title, endpoint) {
 
 /**
  * Queries a public read-only MediaWiki endpoint (default English Wikipedia) for a concise factual extract.
- * Zero API keys, zero billed calls, deterministic offline mock support, and strict inbound/outbound LOTO scrubbing.
+ * Zero API keys, zero billed calls, deterministic offline mock support, strict LOTO scrubbing,
+ * disambiguation rejection, and title/semantic deduplication against recent foraging history.
  */
-export async function forageWorld(rawQuery, { cfg = {}, fetchFn = null } = {}) {
+export async function forageWorld(rawQuery, { cfg = {}, fetchFn = null, excludeTitles = [], meaning = null, excludeTexts = [], semanticDupThreshold = 0.88 } = {}) {
   const checked = sanitizeForageQuery(rawQuery);
   if (!checked.ok) return { ok: false, query: clipPlain(rawQuery, MAX_QUERY_LEN), failed: true, why: checked.reason };
 
@@ -222,8 +297,8 @@ export async function forageWorld(rawQuery, { cfg = {}, fetchFn = null } = {}) {
     action: 'query',
     generator: 'search',
     gsrsearch: checked.query,
-    gsrlimit: '4',
-    prop: 'extracts|description',
+    gsrlimit: '6',
+    prop: 'extracts|description|pageprops',
     exintro: '1',
     explaintext: '1',
     exchars: String(maxChars + 250),
@@ -249,10 +324,30 @@ export async function forageWorld(rawQuery, { cfg = {}, fetchFn = null } = {}) {
     }
     const data = await res.json();
     const pages = [...(data?.query?.pages || [])].sort((a, b) => (a.index ?? 99) - (b.index ?? 99));
-    const isDisambig = (p) => /disambiguation|may refer to/i.test(`${p?.description || ''} ${String(p?.extract || '').slice(0, 140)}`);
-    const chosen = pages.find((p) => p?.extract && !isDisambig(p)) || pages.find((p) => p?.extract);
-    if (!chosen || !chosen.title || !chosen.extract) {
-      return { ok: false, query: checked.query, failed: true, why: 'nothing clear came back for those words' };
+    const isDisambig = (p) =>
+      p?.pageprops?.disambiguation !== undefined ||
+      /\bdisambiguation\b|\bmay refer to\b/i.test(`${p?.title || ''} ${p?.description || ''} ${String(p?.extract || '').slice(0, 180)}`);
+    const excludedLow = new Set((excludeTitles || []).map((t) => String(t || '').trim().toLowerCase()).filter(Boolean));
+    const cleanCandidates = pages.filter((p) => p?.title && p?.extract && !isDisambig(p));
+    if (!cleanCandidates.length) {
+      return { ok: false, query: checked.query, failed: true, why: 'only disambiguation stubs or empty entries came back' };
+    }
+
+    if (meaning?.up && excludeTexts?.length) {
+      await meaning.ensure([...excludeTexts.slice(0, 20), ...cleanCandidates.map((p) => p.extract)]);
+    }
+    const isSemanticDup = (extract) => {
+      if (!meaning?.up || !excludeTexts?.length) return false;
+      for (const prev of excludeTexts.slice(0, 20)) {
+        const sim = meaning.alike?.(extract, prev);
+        if (sim != null && sim >= semanticDupThreshold) return true;
+      }
+      return false;
+    };
+
+    const chosen = cleanCandidates.find((p) => !excludedLow.has(String(p.title).trim().toLowerCase()) && !isSemanticDup(p.extract));
+    if (!chosen) {
+      return { ok: false, query: checked.query, failed: true, why: 'every concrete entry for those words is already in your recent field notes' };
     }
     const title = scrubForagedText(chosen.title, 100);
     const description = scrubForagedText(chosen.description || '', 140);
@@ -260,12 +355,14 @@ export async function forageWorld(rawQuery, { cfg = {}, fetchFn = null } = {}) {
     if (!title || extract.length < 30) {
       return { ok: false, query: checked.query, failed: true, why: 'the reference note was too bare to use' };
     }
+    const leads = extractFollowUpLeads(title, extract);
     return {
       ok: true,
       query: checked.query,
       title,
       description,
       extract,
+      leads,
       source: 'wikipedia',
       url: safeWikiUrl(chosen.title, endpoint),
       sha256: sha256(`${title}\n${extract}`),
@@ -320,14 +417,21 @@ export function pruneWorkbench(state, cycle, cfg = {}) {
   if (f.history.length > 60) f.history.splice(0, f.history.length - 60);
 }
 
-/** Commits a successful forage lookup onto the workbench and returns the stored note record. */
+/** Commits a successful forage lookup onto the workbench (recording multi-hop `leads` and `followUpOf`) and returns the stored note record. */
 export function commitForageNote(state, result, { cycle, why = '', at = new Date().toISOString(), cfg = {} } = {}) {
   const f = ensureForageState(state);
   pruneWorkbench(state, cycle, cfg);
+  const leads = Array.isArray(result.leads) ? result.leads.slice(0, 2) : extractFollowUpLeads(result.title, result.extract);
+  // Detect multi-hop curiosity follow-up linking back to an earlier note's extracted lead
+  const qLow = String(result.query || '').toLowerCase();
+  const priorNotes = [...f.workbench, ...f.history.slice(-20)];
+  const parent = priorNotes.find((p) => (p.leads || []).some((ld) => qLow.includes(String(ld).toLowerCase()) || String(ld).toLowerCase().includes(qLow)));
+  const followUpOf = parent && parent.title.toLowerCase() !== String(result.title || '').toLowerCase() ? parent.id : null;
+
   // If an identical title is already sitting unapplied on the workbench, refresh it instead of duplicating it.
   const existing = f.workbench.find((x) => !x.applied && x.title.toLowerCase() === result.title.toLowerCase());
   if (existing) {
-    Object.assign(existing, { query: result.query, why: clipPlain(why, 200), extract: result.extract, description: result.description, sha256: result.sha256, cycle, at });
+    Object.assign(existing, { query: result.query, why: clipPlain(why, 200), extract: result.extract, description: result.description, leads, ...(followUpOf ? { followUpOf } : {}), sha256: result.sha256, cycle, at });
     return existing;
   }
   const entry = {
@@ -337,6 +441,8 @@ export function commitForageNote(state, result, { cycle, why = '', at = new Date
     title: result.title,
     description: result.description || '',
     extract: result.extract,
+    leads,
+    ...(followUpOf ? { followUpOf } : {}),
     source: result.source || 'wikipedia',
     url: result.url,
     sha256: result.sha256,
@@ -399,6 +505,8 @@ export function publicForage(state) {
     title: x.title,
     description: x.description || '',
     extract: x.extract,
+    ...(x.leads?.length ? { leads: x.leads } : {}),
+    ...(x.followUpOf ? { followUpOf: x.followUpOf } : {}),
     source: x.source || 'wikipedia',
     url: x.url,
     sha256: x.sha256,

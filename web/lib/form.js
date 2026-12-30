@@ -828,6 +828,40 @@ export function evaluateFormMetrics(form, report = null, opts = {}) {
   const penalty = Math.min(0.65, roofEjections * 0.14 + droppedCount * 0.1);
   const structuralScore = round2(Math.max(0, Math.min(1, richness - penalty)));
 
+  // Showcase craft metrics (detects minimalist 2-4 block stubs vs. multi-tier articulated architecture)
+  const multiSpan = dims.span[0] > 1 || dims.span[1] > 1;
+  const blockCount = parts.filter((p) => p.shape === 'block').length;
+  const blockOnlyRatio = round2(blockCount / parts.length);
+  const meshCount = parts.filter((p) => isMesh(p.shape)).length;
+  const hasPortal = hasWalkthroughPortal(form);
+  // Cluster bottom & top elevations into distinct architectural tiers separated by >= 1.25 steps
+  const elevs = [...new Set(parts.flatMap((p) => [Math.round(p.y * 2) / 2, Math.round((p.y + p.h) * 2) / 2]))].sort((a, b) => a - b);
+  let verticalLayers = 0;
+  let lastElev = -1e9;
+  for (const e of elevs) {
+    if (e - lastElev >= 1.25) {
+      verticalLayers++;
+      lastElev = e;
+    }
+  }
+  const isMinimalSlab = Boolean(
+    (multiSpan && parts.length < 8) ||
+      (parts.length <= 3 && meshCount === 0) ||
+      (parts.length <= 4 && blockOnlyRatio >= 0.75 && hollowCount === 0 && maxH <= 5.5),
+  );
+  const footBal = footprintRatio >= 0.18 && footprintRatio <= 0.82 ? 1.0 : footprintRatio < 0.18 ? footprintRatio / 0.18 : Math.max(0.25, (1 - footprintRatio) / 0.18);
+  const craftRaw =
+    Math.min(1, parts.length / 12) * 0.24 +
+    Math.min(1, verticalLayers / 4) * 0.2 +
+    (1 - blockOnlyRatio * 0.6) * 0.18 +
+    (hollowCount > 0 || hasPortal ? 0.14 : 0) +
+    (glowCount > 0 ? 0.06 : 0) +
+    symmetryScore * 0.1 +
+    footBal * 0.08 -
+    (isMinimalSlab ? 0.28 : 0) -
+    penalty;
+  const craftScore = round2(Math.max(0, Math.min(1, craftRaw)));
+
   return {
     solidCount: parts.length,
     shapeVariety: shapes.size,
@@ -839,6 +873,12 @@ export function evaluateFormMetrics(form, report = null, opts = {}) {
     roofEjectionCount: roofEjections,
     droppedCount,
     structuralScore,
+    verticalLayers,
+    blockOnlyRatio,
+    meshCount,
+    hasPortal,
+    isMinimalSlab,
+    craftScore,
   };
 }
 

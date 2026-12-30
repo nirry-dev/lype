@@ -78,3 +78,86 @@ export function compare(cycle, history) {
   if (steadier == null || calmer == null) return { steadier, calmer, gap: null };
   return { steadier, calmer, gap: round(calmer - steadier) };
 }
+
+const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+const clamp01 = (x) => clamp(Number.isFinite(x) ? x : 0.5, 0, 1);
+
+/**
+ * Logprob-coupled homeostatic affect update after each cycle:
+ * - Preserves letter-loneliness dynamics and bounded +/-0.25 reflection deltas.
+ * - Adjusts effective targets *before* applying the bounded step so repeated raw `calm: 1.0, restless: 0.0, curious: 0.1`
+ *   reflection outputs cannot snap mood back to a flat fixed point when token steadiness is lower or during rest ruts.
+ */
+export function homeostaticMoodStep(mood, { reflectionFeelings = {}, lettersCount = 0, gpuUtil = 0, measured = null, action = 'rest', recentActions = [] } = {}) {
+  const next = { ...mood };
+  next.lonely = clamp01(lettersCount ? next.lonely - 0.18 * lettersCount : next.lonely + 0.05);
+  if (gpuUtil > 50) next.calm = clamp01(next.calm - 0.05);
+
+  let restStreak = action === 'rest' ? 1 : 0;
+  if (action === 'rest') {
+    for (let i = recentActions.length - 1; i >= 0 && recentActions[i] === 'rest'; i--) restStreak++;
+  }
+
+  const raw = (f) => (Number.isFinite(reflectionFeelings[f]) ? reflectionFeelings[f] : next[f]);
+  const rawCalm = raw('calm');
+  const rawRestless = raw('restless');
+  const rawCurious = raw('curious');
+
+  let calmTarget = rawCalm;
+  if (measured && Number.isFinite(measured.steadiness) && rawCalm > measured.steadiness + 0.12) {
+    calmTarget = 0.4 * rawCalm + 0.6 * (measured.steadiness + 0.1);
+  }
+  if (restStreak >= 2) {
+    calmTarget -= Math.min(0.1, 0.03 * restStreak);
+  }
+
+  const uncFloor = measured && Number.isFinite(measured.steadiness) ? Math.max(0, (0.78 - measured.steadiness) * 0.55) : 0;
+  const rutFloor = restStreak >= 2 ? Math.min(0.32, 0.12 + (restStreak - 2) * 0.06) : 0;
+  const restlessTarget = ['build', 'tend', 'forage', 'draw', 'write'].includes(action)
+    ? Math.max(0, rawRestless - 0.05)
+    : Math.max(rawRestless, uncFloor + rutFloor);
+
+  let curiousTarget = rawCurious;
+  if (restStreak >= 2) {
+    curiousTarget = Math.max(rawCurious, Math.min(0.42, 0.22 + (restStreak - 2) * 0.05));
+  } else if (action === 'forage' || action === 'build') {
+    curiousTarget = Math.max(rawCurious, Math.min(0.55, next.curious + 0.06));
+  }
+
+  const effTargets = {
+    lonely: raw('lonely'),
+    warm: raw('warm'),
+    calm: clamp01(calmTarget),
+    restless: clamp01(restlessTarget),
+    curious: clamp01(curiousTarget),
+  };
+
+  for (const f of ['lonely', 'curious', 'calm', 'warm', 'restless']) {
+    next[f] = clamp01(next[f] + clamp(effTargets[f] - next[f], -0.25, 0.25));
+  }
+
+  for (const f of Object.keys(next)) next[f] = Math.round(next[f] * 1000) / 1000;
+  return next;
+}
+
+/**
+ * Homeostatic night-time affect recovery replacing unconditional `calm += 0.15; restless -= 0.15` pegging.
+ * Pulls calm toward a steadiness-calibrated resting equilibrium, restores restless slightly above 0,
+ * and revives curiosity gently if flattened below 0.30.
+ */
+export function nightMoodRecovery(mood, details = []) {
+  const next = { ...mood };
+  const steadies = details.map((d) => d?.measured?.steadiness).filter(Number.isFinite);
+  const meanSteady = steadies.length ? steadies.reduce((a, b) => a + b, 0) / steadies.length : 0.72;
+  const calmTarget = clamp(0.68 + 0.2 * meanSteady, 0.68, 0.88);
+  const calmDelta = clamp((calmTarget - next.calm) * 0.55, -0.1, 0.12);
+  next.calm = clamp01(next.calm + calmDelta);
+
+  const restTarget = 0.14;
+  const restDelta = clamp((restTarget - next.restless) * 0.5, -0.12, 0.08);
+  next.restless = clamp01(next.restless + restDelta);
+
+  if (next.curious < 0.3) next.curious = clamp01(next.curious + Math.min(0.12, (0.45 - next.curious) * 0.45));
+  for (const f of Object.keys(next)) next[f] = Math.round(next[f] * 1000) / 1000;
+  return next;
+}
