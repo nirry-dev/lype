@@ -133,6 +133,24 @@ test('on a card that holds one model, it takes the card back from its household 
   const n = asked.length;
   await life.moments.one();
   assert.equal(asked.length, n, 'never in place of a model that is not the household’s');
+
+  // Shared-model (Option D) / --models-max 2: even when ownState === 'loaded', defer while housemate is actively busy.
+  life.brain.presence = async () => ({ reachable: true, known: true, ownState: 'loaded', others: [] });
+  life.activeHousemate = async () => ({ name: 'Orea', phase: 'thinking', card: 'shared-model' });
+  const beforeShared = asked.length;
+  await life.moments.one();
+  assert.equal(asked.length, beforeShared, 'must defer when housemate is busy even if ownState === loaded');
+
+  // makeWaiting() GPU mesh job: even at Full Power with an empty router, never load LLM over active housemate.
+  life.setPower(true);
+  life.moments.stop();
+  life.brain.presence = async () => ({ reachable: true, known: true, ownState: 'unloaded', others: [] });
+  life.activeHousemate = async () => ({ name: 'Orea', phase: 'making', card: 'siblings-model' });
+  const beforeMaking = asked.length;
+  await life.moments.one();
+  assert.equal(asked.length, beforeMaking, 'must defer at full power while housemate is making on the GPU');
+  life.setPower(false, { why: 'test done' });
+  life.moments.stop();
 });
 
 test('a few moments in one place and it is asked to go elsewhere; long or repeated words are cut', async () => {

@@ -74,6 +74,16 @@ test('courtesy and makeWaiting defer while a housemate is busy even when GPU uti
   life.housemateFetch = async () => ({ ok: true, json: async () => ({ busy: false, phase: 'quiet', name: 'Orea' }) });
   const free = await life.courtesy({ gpu: { util: 0 } }, false);
   assert.equal(free.ok, true);
+
+  // readCard() under shared-model Option D (ownState === 'loaded') and makeWaiting() (empty router, pal making).
+  life.housemateFetch = async () => ({ ok: true, json: async () => ({ busy: true, phase: 'making', name: 'Orea' }) });
+  life.brain.presence = async () => ({ reachable: true, known: true, ownState: 'loaded', others: [] });
+  assert.deepEqual(await life.readCard(), { who: 'pal', name: 'Orea' }, 'shared model must show busy pal');
+  life.brain.presence = async () => ({ reachable: true, known: true, ownState: 'unloaded', others: [] });
+  assert.deepEqual(await life.readCard(), { who: 'pal', name: 'Orea' }, 'empty router during pal making must show pal');
+  life.phase = 'making';
+  assert.deepEqual(await life.readCard(), { who: 'self' }, 'own making phase must show self');
+  life.phase = 'quiet';
 });
 
 test('their letters as one thread, oldest first, with what each reader did next; a person’s words passed on are marked', async () => {

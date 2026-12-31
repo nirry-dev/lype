@@ -127,28 +127,30 @@ export class Moments {
     if (!p.reachable) return 'unreachable';
     // at full power, the work on the card while its own model is there is its own
     if (senses.gpu && senses.gpu.util > c.maxGpuBusy && !(this.full && p.ownState === 'loaded')) return 'the card is busy';
+    // Household models stay in `others` even when they share the ID of `brain.eyes`.
+    // Also check activeHousemate() before returning early on ownState === 'loaded' or empty router (e.g. shared model
+    // or a housemate running `makeWaiting()` on the GPU with :8180 unloaded).
+    const household = new Set(c.household || []);
+    const others = p.others.filter((m) => m !== life.cfg.brain.eyes || household.has(m));
+    const busyMate = typeof life.activeHousemate === 'function' ? await life.activeHousemate() : null;
+    if (busyMate) {
+      if (others.length && others.every((m) => household.has(m))) this.heldSince = Date.now();
+      return 'its household has the card';
+    }
     if (p.ownState === 'loaded') {
       this.heldSince = null;
       return null;
     }
     // Its model is not on the card. An empty card it takes, as a cycle would (nobody makes way). It never puts its
     // model in place of anyone else's; only in place of a household life's, and (unless it is at full power) only once
-    // that life has had a turn of its own. Household models stay in `others` even when they share the ID of `brain.eyes`.
-    const household = new Set(c.household || []);
-    const others = p.others.filter((m) => m !== life.cfg.brain.eyes || household.has(m));
-    const busyMate = typeof life.activeHousemate === 'function' ? await life.activeHousemate() : null;
+    // that life has had a turn of its own.
     if (!others.length) {
-      if (busyMate && !this.full) return 'its household has the card';
       this.heldSince = null;
       return null;
     }
     if (others.some((m) => !household.has(m))) {
       this.heldSince = null;
       return 'its model is not on the card';
-    }
-    if (busyMate) {
-      this.heldSince = Date.now();
-      return 'its household has the card';
     }
     this.heldSince ??= Date.now();
     if (!this.full && Date.now() - this.heldSince < (life.cfg.rhythm.momentTurnMinutes ?? 6) * 60000) return 'its household has the card';

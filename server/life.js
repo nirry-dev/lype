@@ -1211,13 +1211,21 @@ export class Life extends EventEmitter {
     if (this.paused) return this.card;
     let card;
     try {
-      const p = await this.brain.presence();
-      if (!p.reachable) card = { who: 'unknown' };
-      else if (p.ownState === 'loaded') card = { who: 'self' };
-      else {
-        const mate = this.housemates().find((h) => p.others.includes(h.card));
-        const others = p.others.filter((m) => m !== this.cfg.brain.eyes);
-        card = mate ? { who: 'pal', name: this.state.pals?.[mate.url]?.name || null } : others.length ? { who: 'other' } : { who: 'empty' };
+      const selfActive = Boolean(this.busy || this.moments?.musing || this.phase === 'making');
+      if (this.phase === 'making') {
+        card = { who: 'self' };
+      } else {
+        const p = await this.brain.presence();
+        const busyMate = !selfActive && this.housemates().length ? await this.activeHousemate() : null;
+        if (!p.reachable) card = { who: 'unknown' };
+        else if (selfActive && p.ownState === 'loaded') card = { who: 'self' };
+        else if (busyMate) card = { who: 'pal', name: busyMate.name };
+        else if (p.ownState === 'loaded') card = { who: 'self' };
+        else {
+          const mate = this.housemates().find((h) => p.others.includes(h.card));
+          const others = p.others.filter((m) => m !== this.cfg.brain.eyes);
+          card = mate ? { who: 'pal', name: this.state.pals?.[mate.url]?.name || null } : others.length ? { who: 'other' } : { who: 'empty' };
+        }
       }
     } catch {
       card = { who: 'unknown' };

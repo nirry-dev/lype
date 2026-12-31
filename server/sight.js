@@ -168,8 +168,9 @@ export async function capture({ url, browser = '', profile, width = 1280, height
   const started = Date.now();
   try {
     return await captureOnce({ exe, url, profile, width, height, timeoutMs: Math.min(timeoutMs, 45000), software: false, spawnImpl });
-  } catch {
-    const remaining = Math.max(15000, timeoutMs - (Date.now() - started));
+  } catch (err) {
+    const remaining = timeoutMs - (Date.now() - started);
+    if (remaining < 1000) throw err;
     return captureOnce({ exe, url, profile, width, height, timeoutMs: remaining, software: true, spawnImpl });
   }
 }

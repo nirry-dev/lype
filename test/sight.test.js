@@ -225,4 +225,12 @@ test('buildBrowserArgs prefers hardware WebGL and capture falls back automatical
   assert.equal(calls.length, 2, 'must try hardware first, then fall back to SwiftShader');
   assert.ok(!calls[0].includes('--use-angle=swiftshader'), 'first attempt must be hardware WebGL');
   assert.ok(calls[1].includes('--use-angle=swiftshader'), 'second attempt must fall back to SwiftShader');
+
+  // With timeoutMs < 1000 remaining after hardware failure, do not inflate budget with a 15s SwiftShader fallback.
+  calls.length = 0;
+  await assert.rejects(
+    capturePlace({ url: 'http://127.0.0.1:9/#/place?still', browser: process.execPath, profile: join(root, 'budget-prof'), timeoutMs: 500, spawnImpl: fakeSpawn }),
+    /browser did not start/,
+  );
+  assert.equal(calls.length, 1, 'must not spawn SwiftShader fallback when remaining timeout budget < 1000ms');
 });
