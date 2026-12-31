@@ -1220,7 +1220,10 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
           models.set(ref, { mesh: mesh(gl, v), colors, dims });
           refit();
         })
-        .catch(() => setTimeout(() => models.delete(ref), 60000)); // not made yet: an empty frame, and ask again later
+        .catch(() => {
+          models.set(ref, 'waiting');
+          setTimeout(() => models.delete(ref), 60000);
+        }); // not made yet: an empty frame, and ask again later
       return null;
     }
     if (!ref.includes('/')) {
@@ -1271,7 +1274,7 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
   const tex = { white: texture(white), glow: texture(glowTexture()), shadow: texture(shadowTexture()), ground: null };
   let valley = null; // { ground, water } 3D terrain relief meshes when world.terrain is active
 
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches || document.documentElement.classList.contains('still');
   const MARGIN = 10;
   let world = null;
   let look = { mood: { lonely: 0.5, warm: 0.5 }, hour: 12, asleep: false, gpu: null };
@@ -1370,7 +1373,7 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
   }
 
   /** A solid: lit by the sun or moon and the sky. A borrowed model not here yet is a faint box where it will stand. */
-  function solid(shape, at, size, color, { yaw = 0, tilt = 0, glow = 0, alpha = 1, model = null, points = null } = {}) {
+  function solid(shape, at, size, color, { yaw = 0, tilt = 0, glow = 0, alpha = 1, model = null, points = null, castShadow = true, outline = true } = {}) {
     const m = isMesh(shape) ? modelFor(model) : null;
     if (isMesh(shape) && !m) {
       draw(mat.model(at, yaw, tilt, size), meshes.block, tex.white, [...color, 0.18 * alpha], { shade: 1, depthWrite: false });
@@ -1378,9 +1381,9 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
     }
     const placed = mat.model(at, yaw, tilt, size);
     const shaped = m ? m.mesh : meshFor(shape, points);
-    if (alpha >= 1) casting.push({ model: placed, mesh: shaped });
+    if (alpha >= 1 && castShadow) casting.push({ model: placed, mesh: shaped });
     draw(placed, shaped, tex.white, [...color, alpha], { shade: 1, glow, depthWrite: alpha >= 1, colors: m?.colors });
-    if (alpha >= 1 && !glow) inked.push({ at, yaw, tilt, size, mesh: shaped });
+    if (alpha >= 1 && !glow && outline) inked.push({ at, yaw, tilt, size, mesh: shaped });
   }
   /**
    * Its place drawn the way it draws: every solid outlined in ink, as on paper. Each is drawn once more, a hair larger,
@@ -1520,7 +1523,7 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
       spark(orbAt, 30, tint, 0.35);
       spark(orbAt, 7, [1, 1, 0.96], sun.day > 0.05 ? 0.95 : 0.75);
     }
-    const [fogNear, fogFar] = LENS[lens].fog || [cam.dist * 0.9, cam.dist * 3.2];
+    const [fogNear, fogFar] = LENS[lens].fog || [cam.dist * 0.95, neighbor ? Math.max(cam.dist * 3.6, 82) : cam.dist * 3.2];
     gl.uniform1f(prog.uFogNear, fogNear);
     gl.uniform1f(prog.uFogFar, fogFar);
 
@@ -1607,7 +1610,7 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
         for (const q of th.placed) {
           const at = [th.pos[0] + q.at[0], q.at[1], th.pos[2] + q.at[2]];
           const color = q.color.map((c) => c * 0.55 + 0.08);
-          solid(q.p.shape, at, q.size, color, { yaw: q.yaw, tilt: q.tilt, glow: q.glow || holds ? (holds ? 0.35 : 0) + night * 0.4 : 0, points: q.p.points });
+          solid(q.p.shape, at, q.size, color, { yaw: q.yaw, tilt: q.tilt, glow: q.glow || holds ? (holds ? 0.35 : 0) + night * 0.4 : 0, points: q.p.points, castShadow: false, outline: false });
         }
       }
       gl.uniform1f(prog.uLight, 1);
@@ -2741,7 +2744,7 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
         cam.yaw = neighbor ? -0.88 : 0.6;
         cam.target = [(Math.max(...xs) + Math.min(...xs)) / 2, clamp(maxTop * 0.32, 0.4, 2.2), (Math.max(...zs) + Math.min(...zs)) / 2];
         cam.goal = null;
-        cam.dist = clamp(6.5 + half * 2.5 + maxTop * 0.7, 8.5, 28);
+        cam.dist = clamp(5.5 + half * 1.85 + maxTop * 0.65, 8, 22);
       } else {
         cam.target = [(Math.max(...xs) + Math.min(...xs)) / 2, 0.4, (Math.max(...zs) + Math.min(...zs)) / 2];
         cam.goal = null;
