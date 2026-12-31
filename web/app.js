@@ -2163,7 +2163,12 @@ const STILL = () => document.documentElement.classList.contains('still');
  */
 async function renderStill(current) {
   document.documentElement.classList.add('still');
-  app.world ??= await api('/api/world');
+  const [w, nb] = await Promise.all([
+    app.world ?? api('/api/world'),
+    housemate() ? (app.neighbor ?? api('/api/neighbor').catch(() => null)) : Promise.resolve(null),
+  ]);
+  app.world = w;
+  if (nb) app.neighbor = nb;
   if (!current()) return;
   app.walkHost ??= h('div', { class: 'walk' });
   app.walk ??= createWalk(app.walkHost, { asset, onSelect: () => {} });
@@ -2173,10 +2178,7 @@ async function renderStill(current) {
     return;
   }
   await app.walk.show(app.world, walkLook());
-  if (housemate()) {
-    app.neighbor ??= await api('/api/neighbor').catch(() => null);
-    app.walk.neighbor?.(app.neighbor);
-  }
+  if (app.neighbor) app.walk.neighbor?.(app.neighbor);
   const inspectId = app.params.get('inspect');
   const angle = app.params.get('angle');
   if ((inspectId || angle) && app.walk.inspect) {

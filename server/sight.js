@@ -69,7 +69,7 @@ export function profileFor(dataDir) {
  * Throws when there is no browser, the page never gets there, or anything else goes wrong: then it simply doesn't look.
  * @param {{ url: string, browser?: string, profile: string, width?: number, height?: number, timeoutMs?: number }} o
  */
-export async function capture({ url, browser = '', profile, width = 1280, height = 860, timeoutMs = 120000 }) {
+export async function capture({ url, browser = '', profile, width = 1280, height = 860, timeoutMs = 180000 }) {
   const exe = findBrowser(browser);
   if (!exe) throw new Error('there is no browser to draw its place with');
   mkdirSync(profile, { recursive: true });
@@ -163,7 +163,7 @@ export async function capture({ url, browser = '', profile, width = 1280, height
 }
 
 /** Capture multiple posed camera views of a newly built or reshaped structure for multi-angle visual inspection. */
-export async function captureMultiView({ baseUrl, thingId = null, angles = ['iso_ne', 'front', 'above_close'], browser = '', profile, width = 896, height = 672, timeoutMs = 120000 }) {
+export async function captureMultiView({ baseUrl, thingId = null, angles = ['iso_ne', 'front', 'above_close'], browser = '', profile, width = 896, height = 672, timeoutMs = 180000 }) {
   const shots = {};
   for (const angle of angles) {
     shots[angle] = await capture({

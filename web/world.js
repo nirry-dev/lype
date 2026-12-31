@@ -1106,7 +1106,8 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
   selfLabel.className = 'walk-label self';
   labels.append(selfLabel, sayLabel, neighborLabel);
 
-  const gl = canvas.getContext('webgl', { antialias: true, premultipliedAlpha: false, alpha: true });
+  const isStill = document.documentElement.classList.contains('still');
+  const gl = canvas.getContext('webgl', { antialias: !isStill, premultipliedAlpha: false, alpha: true });
   if (!gl) {
     host.classList.add('walk-unsupported');
     mini.remove();
@@ -1116,7 +1117,7 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
   // The sun's view of the place, redrawn each frame from what the frame before drew (a frame late, which can't be seen).
   const SHADOW = 2048;
   const depthProg = compile(gl, DEPTH_VS, DEPTH_FS, ['uModel', 'uLightVP']);
-  const shadow = (() => {
+  const shadow = isStill ? null : (() => {
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, SHADOW, SHADOW, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
