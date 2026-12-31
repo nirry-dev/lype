@@ -23,6 +23,7 @@ export function abortActiveCaptures() {
 /** Canonical posed camera presets for multi-angle 3D architectural inspection. */
 export const CANONICAL_VIEWS = {
   above: { yaw: 0.6, pitch: 0.52, distScale: 1.0, label: 'town overview' },
+  horizon: { yaw: -0.88, pitch: 0.28, distScale: 1.0, label: 'town horizon elevation' },
   iso_ne: { yaw: 0.785, pitch: 0.46, distScale: 0.45, label: 'north-east 3/4 elevation' },
   iso_sw: { yaw: 3.927, pitch: 0.46, distScale: 0.45, label: 'south-west 3/4 elevation' },
   front: { yaw: 0.0, pitch: 0.22, distScale: 0.38, label: 'street facade elevation' },

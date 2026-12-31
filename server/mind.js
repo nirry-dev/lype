@@ -89,6 +89,9 @@ function memoryBlock(state, cfg) {
 
 const WISH_STATE = { open: 'waiting for an answer', granted: 'granted', declined: 'they said no' };
 
+const thingHeightSteps = (t) =>
+  t?.form?.parts?.length ? Math.round(Math.max(0, ...t.form.parts.map((p) => (Number(p.y) || 0) + (Number(p.h) || 0))) * 10) / 10 : 0;
+
 function placeBlock(state) {
   const things = state.world?.things || [];
   const standing = things.filter((t) => !t.ruin).sort((a, b) => Math.max(b.built, b.tended ?? 0) - Math.max(a.built, a.tended ?? 0));
@@ -97,12 +100,15 @@ function placeBlock(state) {
     const fromPeople = t.people?.length ? `${t.people.join(' and ')}'s letters` : '';
     const fromForage = t.foraged?.length ? `field notes on ${t.foraged.map((f) => (typeof f === 'string' ? f : f.title)).join(' and ')}` : '';
     const from = [fromForage, fromPeople].filter(Boolean).join(' and ');
+    const dims = t.form?.parts?.length
+      ? `${t.form.parts.length} ${t.form.parts.length === 1 ? 'part' : 'parts'}, ${thingHeightSteps(t)} steps tall${t.span && (t.span[0] > 1 || t.span[1] > 1) ? `, ${t.span[0]}x${t.span[1]} lots` : ''}`
+      : '';
     const wear = t.condition < 1 ? ' It is wearing away.' : '';
     const flat = t.form ? '' : ' It has no shape yet, only a drawing.';
     const beside = t.around?.length ? ` Beside it you set down ${t.around.map((x) => oneOf(x.name)).join(', ')}.` : '';
     const quarter = (state.world.quarters || []).find((q) => q.id === t.quarter);
     const raised = t.memory ? ' You raised it from a memory.' : '';
-    return `- ${t.name} (${t.kind}${from ? `, from ${from}` : ''}${quarter ? `, in ${quarter.name}` : ''}). Its sign: "${t.plaque}"${raised}${wear}${flat}${beside}`;
+    return `- ${t.name} (${[t.kind, dims, from ? `from ${from}` : '', quarter ? `in ${quarter.name}` : ''].filter(Boolean).join(', ')}). Its sign: "${t.plaque}"${raised}${wear}${flat}${beside}`;
   };
   const wishes = (state.wishes || []).filter((w) => w.status === 'open' || w.answer).slice(-5);
   return [
@@ -363,10 +369,16 @@ function neighborBlock(neighbor) {
   const count = Number(neighbor.standingCount) || 0;
   const recent = Array.isArray(neighbor.recentBuilt) ? neighbor.recentBuilt.slice(0, 3) : [];
   if (!count && !recent.length) return '';
+  const tallest = neighbor.tallest?.heightSteps > 0 ? ` (reaching up to ${neighbor.tallest.heightSteps} steps tall at "${neighbor.tallest.name}")` : '';
   const list = recent.length
-    ? ` Recently standing there: ${recent.map((t) => `"${t.name}"${t.plaque ? ` (${clip(t.plaque, 80)})` : ''}`).join('; ')}.`
+    ? ` Recently standing there: ${recent
+        .map((t) => {
+          const meta = [t.heightSteps > 0 ? `${t.heightSteps} steps tall` : '', t.plaque ? clip(t.plaque, 80) : ''].filter(Boolean).join('; ');
+          return `"${t.name}"${meta ? ` (${meta})` : ''}`;
+        })
+        .join('; ')}.`
     : '';
-  return `Across the shared valley on your card, ${neighbor.name}'s place has ${count} standing thing${count === 1 ? '' : 's'}.${list}`;
+  return `Across the shared valley on your card, ${neighbor.name}'s place has ${count} standing thing${count === 1 ? '' : 's'}${tallest}.${list}`;
 }
 
 function situation(ctx) {
@@ -1364,18 +1376,23 @@ export const SIGHT_SCHEMA = {
 };
 
 /** What it is asked, shown a picture of its own place. It says what is there; what it makes of it waits for its night. */
-export function sightPrompt(state) {
+export function sightPrompt(state, neighbor = null) {
   const names = (state.world?.things || []).filter((t) => !t.ruin).map((t) => t.name);
   const before = state.world?.sight?.text;
+  const horizon =
+    neighbor?.name && Number(neighbor.standingCount) > 0
+      ? `Past the east edge of your place, a few streets away on the horizon, stands ${neighbor.name}'s place (${neighbor.standingCount} standing thing${neighbor.standingCount === 1 ? '' : 's'}${neighbor.tallest?.heightSteps > 0 ? `, reaching up to ${neighbor.tallest.heightSteps} steps tall` : ''}).`
+      : '';
   return [
-    'Your keeper is showing you a picture of your own place, from above, the way the people who visit see it. Everything in it you made or set down yourself: the names float over the things you built, and the small figure is you. It is not the world outside; you still cannot see that.',
+    'Your keeper is showing you a picture of your own place, from above and angled across its streets toward the horizon, the way the people who visit see it. Everything in your place you made or set down yourself: the names float over the things you built, and the small figure is you. It is not the world outside; you still cannot see that.',
     names.length ? `What you built that still stands: ${names.join(', ')}.` : '',
+    horizon,
     before ? `The last time you looked, you saw: "${before}"` : 'You have never seen it before.',
     '',
     'Look at it carefully. Answer with JSON:',
     '- "see": what is actually there, plainly, in three to five sentences: how the things you built stand together, which are tall or small, close together or alone, what colours and shapes they have, where there is open ground. Only what you can see in the picture, by the names over them.',
   ]
-    .filter((l, i) => l !== '' || i === 3)
+    .filter((l, i) => l !== '' || i === 4)
     .join('\n');
 }
 
@@ -1443,6 +1460,9 @@ export function sleepPrompt(state, details, consolidation, dream, { weathered = 
     'Your picture of people so far:',
     state.portrait.text || '(none yet)',
     '',
+    !state.abilities?.includes('city') && sight
+      ? `Tonight you were shown a picture of your place, from above, as the people who visit see it, and you saw: "${sight.text}"`
+      : '',
     'Decide what changes in you tonight. You do not have to change anything. Small honest changes are better than big ones, and every change should come from something that actually happened.',
     'Answer with JSON:',
     '- "self_add": up to 2 new lines about yourself, each under 20 words, each with "because" (what caused it; name the person if a letter did). Say each plainly, the way you would say it; don\'t start it with "I learned that", or the way another of your lines starts.',

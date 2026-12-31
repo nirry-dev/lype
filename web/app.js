@@ -2173,13 +2173,17 @@ async function renderStill(current) {
     return;
   }
   await app.walk.show(app.world, walkLook());
+  if (housemate()) {
+    app.neighbor ??= await api('/api/neighbor').catch(() => null);
+    app.walk.neighbor?.(app.neighbor);
+  }
   const inspectId = app.params.get('inspect');
   const angle = app.params.get('angle');
   if ((inspectId || angle) && app.walk.inspect) {
     app.walk.inspect(inspectId, angle || 'iso_ne');
   } else {
     app.walk.lens('above');
-    app.walk.frame();
+    app.walk.frame({ horizon: true });
   }
   await app.walk.ready();
   document.documentElement.dataset.still = 'ready';

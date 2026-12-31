@@ -2730,14 +2730,23 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
       dirty = true;
       schedule();
     },
-    /** From above, its whole place in the middle of the view (for a still of it): its card and all it built. */
-    frame: () => {
+    /** From above or angled across its streets toward the horizon (for a still of it): its card and all it built. */
+    frame: ({ horizon = false } = {}) => {
       const xs = [0, ...things.map((th) => th.pos[0])];
       const zs = [0, ...things.map((th) => th.pos[2])];
       const half = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs)) / 2;
-      cam.target = [(Math.max(...xs) + Math.min(...xs)) / 2, 0.4, (Math.max(...zs) + Math.min(...zs)) / 2];
-      cam.goal = null;
-      cam.dist = clamp(6 + half * 2.6, 8, 26);
+      const maxTop = Math.max(0.4, ...things.map((th) => th.top || 0));
+      if (horizon) {
+        cam.pitch = 0.28;
+        cam.yaw = neighbor ? -0.88 : 0.6;
+        cam.target = [(Math.max(...xs) + Math.min(...xs)) / 2, clamp(maxTop * 0.32, 0.4, 2.2), (Math.max(...zs) + Math.min(...zs)) / 2];
+        cam.goal = null;
+        cam.dist = clamp(6.5 + half * 2.5 + maxTop * 0.7, 8.5, 28);
+      } else {
+        cam.target = [(Math.max(...xs) + Math.min(...xs)) / 2, 0.4, (Math.max(...zs) + Math.min(...zs)) / 2];
+        cam.goal = null;
+        cam.dist = clamp(6 + half * 2.6, 8, 26);
+      }
       dirty = true;
       schedule();
     },
@@ -2779,6 +2788,7 @@ export function createWalk(host, { asset, onSelect, onLens = null, onArrive = nu
         front: { yaw: 0.0, pitch: 0.22, scale: 0.92 },
         above_close: { yaw: 0.6, pitch: 1.18, scale: 1.2 },
         above: { yaw: 0.6, pitch: 0.52, scale: 1.6 },
+        horizon: { yaw: neighbor ? -0.88 : 0.6, pitch: 0.28, scale: 1.45 },
       };
       const p = presets[angle] || presets.iso_ne;
       if (th) {

@@ -13,7 +13,7 @@ import {
 import * as mind from '../server/mind.js';
 import { emptyWorld } from '../server/world.js';
 
-test('evaluateFormMetrics flags 2-4 block minimalist slabs and rewards articulated multi-tier builds', () => {
+test('evaluateFormMetrics computes craft metrics while needsArchitecturalRepair triggers only on real physical/parse issues', () => {
   const slab = compileForm(
     {
       fine: true,
@@ -26,8 +26,21 @@ test('evaluateFormMetrics flags 2-4 block minimalist slabs and rewards articulat
   );
   assert.equal(slab.diagnostics.metrics.isMinimalSlab, true);
   assert.ok(slab.diagnostics.metrics.craftScore < 0.35);
-  assert.equal(needsArchitecturalRepair(slab.diagnostics, { kind: 'place', span: [1, 1] }), true);
-  assert.match(describeDiagnostics(slab.diagnostics, { kind: 'place' }), /real architectural anatomy/);
+  assert.equal(needsArchitecturalRepair(slab.diagnostics, { kind: 'place', span: [1, 1] }), false, 'valid non-colliding low stone must not trigger repair');
+  assert.equal(describeDiagnostics(slab.diagnostics, { kind: 'place' }), '', 'no aesthetic slab nagging');
+
+  const collided = compileForm(
+    {
+      fine: true,
+      parts: [
+        { shape: 'block', x: 1, z: 1, y: 0, w: 8, d: 8, h: 5, color: 'stone', glow: false },
+        { shape: 'block', x: 3, z: 3, y: 1, w: 2, d: 2, h: 2, color: 'slate', glow: false },
+      ],
+    },
+    { fine: true, v2: true },
+  );
+  assert.equal(needsArchitecturalRepair(collided.diagnostics, { kind: 'place', span: [1, 1] }), true, 'real roof-ejection collision triggers repair');
+  assert.match(describeDiagnostics(collided.diagnostics, { kind: 'place' }), /collided and jumped onto a roof/);
 
   const hall = compileForm(
     {
@@ -80,7 +93,7 @@ test('buildSchema adds site_role only when v2 is enabled and readBuild parses it
   assert.equal(parsed.siteRole, 'landmark');
 });
 
-test('synthesizeCandidatePool rescues minimalist slabs and honors strong authored drafts', async () => {
+test('synthesizeCandidatePool preserves authored_llm verbatim with zero template substitution and neutral prompt affordances', async () => {
   const slab = compileForm(
     {
       fine: true,
@@ -92,18 +105,23 @@ test('synthesizeCandidatePool rescues minimalist slabs and honors strong authore
     { fine: true, v2: true },
   );
   const pool = synthesizeCandidatePool(slab, { title: 'Grand Marsh Pavilion', what: 'A river terrace hall', kind: 'place', span: [2, 2] }, { k: 4 });
-  assert.ok(pool.some((c) => c.archetype === 'authored_enriched'), 'minimal slab gets authored_enriched option');
+  assert.equal(pool.length, 1, 'no synthetic templates or enriched copies injected');
+  assert.equal(pool[0].archetype, 'authored_llm');
+  assert.equal(pool[0].authored, true);
+  assert.equal(pool[0].form.parts.length, 2, 'authored geometry preserved verbatim');
   const ranked = await rankArchitecturalCandidates(pool, {
     externalRanker: async () => {
       throw new Error('sidecar offline');
     },
   });
   assert.equal(ranked.rankedBy, 'spatial_compiler_craft');
-  assert.notEqual(ranked.winner.archetype, 'authored_llm', 'minimal 2-block slab loses to rich architectural candidate');
-  assert.ok(ranked.winner.form.parts.length >= 8);
+  assert.equal(ranked.winner.archetype, 'authored_llm');
 
   const prompt = architectFormPrompt('The Point Bar', 'A shingle ridge', { kind: 'place', span: [1, 1] });
-  assert.match(prompt, /Your spoken words are short and plain, never your architecture/);
+  assert.match(prompt, /yours to choose/);
+  assert.doesNotMatch(prompt, /never your architecture/);
+  assert.doesNotMatch(prompt, /bare 2-4 block slab/);
+  assert.doesNotMatch(prompt, /Target complexity:/);
 });
 
 test('buildSightPrompt and readBuildSight parse structured visual critique safely', () => {

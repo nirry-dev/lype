@@ -55,9 +55,9 @@ export function trailingActionStreak(cycles = [], onlyAction = null) {
 
 /**
  * Selective trigger gate: invokes the local counterfactual sidecar only when there is genuine need
- * (action rut, large calm-vs-steadiness divergence, or stale unbuilt workbench notes).
+ * (action rut or large calm-vs-steadiness divergence).
  */
-export function evaluatePrefrontalTrigger({ cycles = [], mood = {}, lastMeasured = null, workbenchCount = 0, cfg = {} } = {}) {
+export function evaluatePrefrontalTrigger({ cycles = [], mood = {}, lastMeasured = null, cfg = {} } = {}) {
   const pCfg = cfg?.prefrontal || {};
   const rutTrigger = Math.max(2, Number(pCfg.rutStreakTrigger ?? 3));
   const gapTrigger = Math.max(0.15, Number(pCfg.affectGapTrigger ?? 0.32));
@@ -71,11 +71,6 @@ export function evaluatePrefrontalTrigger({ cycles = [], mood = {}, lastMeasured
   const affectGap = Number.isFinite(steadiness) && Number.isFinite(calm) ? Math.round((calm - steadiness) * 1000) / 1000 : 0;
   if (Math.abs(affectGap) >= gapTrigger) reasons.push(`affect_gap:${affectGap > 0 ? '+' : ''}${affectGap}`);
 
-  if (workbenchCount >= 2) {
-    const recentMade = cycles.slice(-3).some((c) => ['build', 'draw', 'write'].includes(c.action));
-    if (!recentMade) reasons.push(`unbuilt_workbench:${workbenchCount}`);
-  }
-
   return {
     shouldFire: reasons.length > 0,
     reasons,
@@ -86,22 +81,29 @@ export function evaluatePrefrontalTrigger({ cycles = [], mood = {}, lastMeasured
 }
 
 /**
- * Translate a counterfactual sidecar response into a single plain, honest creature-facing note.
- * Zero internal jargon, zero IPs/ports, zero model names — strictly safe even if echoed in prose.
+ * Translate a counterfactual sidecar response into a single plain, purely descriptive interoceptive note.
+ * Never prescribes or suggests specific actions. Zero internal jargon, IPs/ports, or model names.
  */
-export function formatPrefrontalIntuition(cue, { canForage = false, hasWorkbench = false, hasThings = false } = {}) {
-  if (!cue || !cue.best_action) return '';
-  let preferred = cue.best_action;
-  if (preferred === 'tend' && !hasThings) preferred = hasWorkbench ? 'build' : canForage ? 'forage' : 'write';
-  if (preferred === 'rest' && cue.avoid_rest) preferred = hasWorkbench ? 'build' : canForage ? 'forage' : 'write';
+export function formatPrefrontalIntuition(cue, { trigger = null } = {}) {
+  if (!cue) return '';
+  const reasons = Array.isArray(trigger?.reasons) ? trigger.reasons : [];
+  const clauses = [];
+
+  const hasRut = (trigger?.rutStreak ?? 0) >= 3 || reasons.some((r) => r.startsWith('rut:')) || Boolean(cue.avoid_rest);
+  if (hasRut) clauses.push('your recent cycles have followed a very familiar, predictable groove');
+
+  const gap = Number(trigger?.affectGap);
+  const hasGap = (Number.isFinite(gap) && Math.abs(gap) >= 0.15) || reasons.some((r) => r.startsWith('affect_gap:'));
+  if (hasGap) {
+    if (Number.isFinite(gap) && gap < 0) clauses.push('your last words were steadier than the unease you reported feeling');
+    else clauses.push('your last words carried more hesitation than the calm you reported feeling');
+  }
+
   const temp = Number.isFinite(cue.predicted_temp_c) ? Math.round(cue.predicted_temp_c) : null;
-  const seq = Array.isArray(cue.dream_top_sequence) ? cue.dream_top_sequence.filter(Boolean).slice(0, 2).join(' then ') : '';
-  const parts = [];
-  if (cue.avoid_rest) parts.push(`You have been repeating the same groove; trying to ${preferred} looks more likely to open something new`);
-  else parts.push(`Looking a step ahead, to ${preferred} stands out as a promising change`);
-  if (seq) parts.push(`(a short path ahead might run ${seq})`);
-  if (temp != null && temp >= 76) parts.push(`though the card may run warm around ${temp} degrees`);
-  return `${parts.join(' ')}.`;
+  if (temp != null && temp >= 76) clauses.push(`the card feels close to running hot around ${temp} degrees`);
+
+  if (!clauses.length) return '';
+  return `Looking inward, ${clauses.join('; ')}.`;
 }
 
 export class PrefrontalClient {

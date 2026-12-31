@@ -142,3 +142,55 @@ test('a life that had a town before is told plainly, once, that it can be shown 
   assert.match(profileFor('C:/a/data'), /[\\/]\.cache[\\/]sight[\\/][0-9a-f]{12}$/);
   assert.notEqual(profileFor('C:/a/data'), profileFor('C:/b/data'));
 });
+
+test('city:false lives with 3D shapes receive nightly sight, horizon neighbor orientation, and factual height dimensions', () => {
+  const { life } = makeLife();
+  const s = life.state;
+  s.abilities = s.abilities.filter((a) => a !== 'city' && a !== 'city-told' && a !== 'sight');
+  life.notes = [];
+  life.welcome();
+  assert.ok(s.abilities.includes('sight'), 'shapes-only life receives sight without requiring city');
+  const none = { moved: [], kept: [], faded: [], forgotten: [], lost: [] };
+  const sleep = mind.sleepPrompt(s, [], none, '', { sight: { text: 'A tall arch on the ridge.' } });
+  assert.match(sleep, /Tonight you were shown a picture of your place.*A tall arch on the ridge\./);
+
+  const neighbor = {
+    name: 'Orea',
+    standingCount: 107,
+    tallest: { name: 'The Atmosphere Layer', heightSteps: 46 },
+    recentBuilt: [{ id: 't121', name: "The Hull's Edge", heightSteps: 38, plaque: 'Edge' }],
+  };
+  const ask = mind.sightPrompt(s, neighbor);
+  assert.match(ask, /picture of your own place, from above/);
+  assert.match(ask, /Past the east edge.*Orea's place \(107 standing things, reaching up to 46 steps tall\)/);
+
+  s.world.things.push({
+    id: 't1',
+    name: 'The Still Point',
+    kind: 'object',
+    plaque: 'Flat stone.',
+    condition: 1,
+    ruin: false,
+    built: 1,
+    form: { parts: [{ shape: 'block', y: 0, h: 2.75 }] },
+  });
+  const sys = mind.systemPrompt(s, life.cfg);
+  assert.match(sys, /The Still Point \(object, 1 part, 2\.8 steps tall\)/);
+
+  const think = mind.thinkPrompt({
+    cycle: 2,
+    senses: { weekday: 'Thu', time: '11:00', partOfDay: 'morning', date: 'Dec 31', gpu: null },
+    notes: [],
+    world: { count: 1, standing: 1 },
+    neighbor,
+    forage: { workbench: [] },
+    letters: [],
+    waiting: 0,
+    questions: [],
+    moments: [],
+    recalled: [],
+    recent: [],
+  });
+  assert.match(think, /reaching up to 46 steps tall at "The Atmosphere Layer"/);
+  assert.match(think, /"The Hull's Edge" \(38 steps tall; Edge\)/);
+});

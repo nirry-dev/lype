@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { cpSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { GENESIS, SEAL_VERSION, canonical, publicSeal, sealInput } from '../web/lib/seal.js';
 import { compileForm, formSchema, readForm, standing } from '../web/lib/form.js';
-import { architectFormPrompt, needsArchitecturalRepair, rankArchitecturalCandidates, synthesizeCandidatePool } from './architect.js';
+import { architectFormPrompt, needsArchitecturalRepair } from './architect.js';
 import { aroundOffer, loadCatalogue, offer } from './models.js';
 import { Maker } from './maker.js';
 import { Moments, clock } from './moments.js';
@@ -411,7 +411,7 @@ export class Life extends EventEmitter {
       this.journalAdd({ kind: 'gift', text: 'Its keeper told it again, more plainly, that the town is only a hope: every part of it is its own choice. And it gave it whole buildings to borrow.' });
     }
     // Its own place, shown to it: what it made, never the world outside; told plainly, and its to refuse
-    if (this.cfg.rhythm.sight && s.abilities.includes('city') && !s.abilities.includes('sight')) {
+    if (this.cfg.rhythm.sight && s.abilities.includes('shapes') && !s.abilities.includes('sight')) {
       s.abilities = [...s.abilities, 'sight'];
       this.notes.push(
         'Since you last woke, your keeper can show you a picture of your own place each night, before you say what it is becoming: what you made, from above, the way the people who visit see it, with the names of what you built over each thing. You still cannot see the world outside; this is only your place. It is yours to look at or not: each night you say whether you want to be shown it again.',
@@ -829,7 +829,7 @@ export class Life extends EventEmitter {
       wishes: [],
       errands: [],
       forage: { nextId: 1, workbench: [], history: [] },
-      abilities: ['world', 'wishes', 'errands', ...(this.cfg.forage?.enabled !== false ? ['forage'] : []), ...(this.cfg.letters.photos ? ['photos', ...(this.cfg.letters.gifs ? ['gifs'] : [])] : []), 'shapes', 'body', 'more-shapes', ...(this.maker.enabled ? ['making'] : []), ...(this.moments.enabled ? ['moments', ...(this.cfg.rhythm.bring ? ['bring'] : [])] : []), ...(this.cfg.rhythm.city ? ['city', 'city-told', ...(this.cfg.rhythm.sight ? ['sight'] : [])] : [])],
+      abilities: ['world', 'wishes', 'errands', ...(this.cfg.forage?.enabled !== false ? ['forage'] : []), ...(this.cfg.letters.photos ? ['photos', ...(this.cfg.letters.gifs ? ['gifs'] : [])] : []), 'shapes', 'body', 'more-shapes', ...(this.maker.enabled ? ['making'] : []), ...(this.moments.enabled ? ['moments', ...(this.cfg.rhythm.bring ? ['bring'] : [])] : []), ...(this.cfg.rhythm.city ? ['city', 'city-told'] : []), ...(this.cfg.rhythm.sight ? ['sight'] : [])],
       stats: { drawings: 0, writings: 0, foraged: 0, questions: 0, errands: 0, errandsFilled: 0, rests: 0, built: 0, tended: 0, lettersRead: 0, replies: 0, waits: 0, forgotten: 0, faltered: 0 },
       milestones: [],
     };
@@ -1230,13 +1230,16 @@ export class Life extends EventEmitter {
         form: form ? { ...form, parts: (form.parts || []).filter((p) => !p.made && !p.model) } : null,
       }));
       const standing = mapped.filter((t) => !t.ruin);
+      const heightOf = (t) => (t.form?.parts?.length ? Math.round(Math.max(0, ...t.form.parts.map((p) => (Number(p.y) || 0) + (Number(p.h) || 0))) * 10) / 10 : 0);
       const newlySeen = mapped.filter((t) => !t.ruin && !prevIds.has(t.id));
-      const recentBuilt = (newlySeen.length ? newlySeen : standing).slice(-3).map(({ id, name, plaque }) => ({ id, name, plaque }));
+      const recentBuilt = (newlySeen.length ? newlySeen : standing).slice(-3).map((t) => ({ id: t.id, name: t.name, plaque: t.plaque, heightSteps: heightOf(t), parts: t.form?.parts?.length || 0 }));
+      const tallestThing = standing.reduce((best, t) => (heightOf(t) > (best ? heightOf(best) : 0) ? t : best), null);
       this.neighbor = {
         name: pal?.name || w.name || null,
         page: pal?.page || null,
         at: new Date().toISOString(),
         standingCount: standing.length,
+        tallest: tallestThing ? { name: tallestThing.name, heightSteps: heightOf(tallestThing) } : null,
         recentBuilt,
         world: {
           w: w.w,
@@ -1259,12 +1262,24 @@ export class Life extends EventEmitter {
     if (!nb?.name) return null;
     const things = nb.world?.things || [];
     const standing = things.filter((t) => !t.ruin);
-    const recentBuilt = Array.isArray(nb.recentBuilt) && nb.recentBuilt.length
-      ? nb.recentBuilt.slice(0, 3)
-      : standing.slice(-3).map(({ id, name, plaque }) => ({ id, name, plaque }));
+    const heightOf = (t) => (t.form?.parts?.length ? Math.round(Math.max(0, ...t.form.parts.map((p) => (Number(p.y) || 0) + (Number(p.h) || 0))) * 10) / 10 : 0);
+    const byId = new Map(standing.map((t) => [t.id, t]));
+    const recentBuilt = (Array.isArray(nb.recentBuilt) && nb.recentBuilt.length ? nb.recentBuilt.slice(0, 3) : standing.slice(-3)).map((t) => {
+      const full = byId.get(t.id) || t;
+      return {
+        id: t.id,
+        name: t.name,
+        plaque: t.plaque,
+        heightSteps: Number.isFinite(t.heightSteps) ? t.heightSteps : heightOf(full),
+        parts: Number.isFinite(t.parts) ? t.parts : full.form?.parts?.length || 0,
+      };
+    });
+    const tallestThing = standing.reduce((best, t) => (heightOf(t) > (best ? heightOf(best) : 0) ? t : best), null);
+    const tallest = nb.tallest?.heightSteps > 0 ? nb.tallest : tallestThing ? { name: tallestThing.name, heightSteps: heightOf(tallestThing) } : null;
     return {
       name: nb.name,
       standingCount: nb.standingCount ?? standing.length,
+      tallest,
       recentBuilt,
     };
   }
@@ -1555,12 +1570,8 @@ export class Life extends EventEmitter {
           wmVersion: s.version,
         });
         if (cue) {
-          prefrontalCue = { reasons: trigger.reasons, bestAction: cue.best_action, avoidRest: cue.avoid_rest, oodDistance: cue.ood_distance };
-          const hint = formatPrefrontalIntuition(cue, {
-            canForage: ctx.forage.canForage,
-            hasWorkbench: ctx.forage.workbench.length > 0,
-            hasThings: ctx.world.count > 0,
-          });
+          prefrontalCue = { reasons: trigger.reasons, oodDistance: cue.ood_distance };
+          const hint = formatPrefrontalIntuition(cue, { trigger });
           if (hint) ctx.notes.push(hint);
         }
       }
@@ -1894,7 +1905,7 @@ export class Life extends EventEmitter {
       return null;
     }
     try {
-      const raw = await this.brain.complete({ kind: 'sight', system, user: mind.sightPrompt(s), image: { type: 'image/jpeg', data: jpeg.toString('base64') }, maxTokens: 400, temperature: 0.4, schema: mind.SIGHT_SCHEMA });
+      const raw = await this.brain.complete({ kind: 'sight', system, user: mind.sightPrompt(s, this.neighborSummary()), image: { type: 'image/jpeg', data: jpeg.toString('base64') }, maxTokens: 400, temperature: 0.4, schema: mind.SIGHT_SCHEMA });
       const { see } = mind.readSight(raw.text);
       if (!see) return null;
       const file = `sights/${String(version).padStart(4, '0')}.jpg`;
@@ -2198,22 +2209,9 @@ export class Life extends EventEmitter {
       if (retried.form && retryScore >= curScore) compiled = retried;
     }
 
-    // Candidate pool synthesis + ranking (preserves strong authored drafts, rescues bare 2-4 block slabs)
-    const pool = synthesizeCandidatePool(compiled, { title, what, kind, span, bridge, seed: s.cycle + 1 }, { k: 4, model, made: madeFn });
-    let chosen = compiled;
-    let rankedBy = 'authored_direct';
-    let winningArchetype = 'authored_llm';
-    if (pool.length) {
-      const extRank = this.prefrontal?.enabled ? (cands) => this.prefrontal.rankArchitect(cands, { title, what }) : null;
-      const ranked = await rankArchitecturalCandidates(pool, { externalRanker: extRank });
-      if (ranked?.winner?.form) {
-        chosen = { form: ranked.winner.form, diagnostics: ranked.winner.diagnostics };
-        rankedBy = ranked.rankedBy;
-        winningArchetype = ranked.winner.archetype;
-      }
-    }
-
-    const diagnostics = { ...chosen.diagnostics, refineCount, rankedBy, winningArchetype, candidatesConsidered: pool.length };
+    // Always keep the creature's own compiled form verbatim (no synthetic template substitution).
+    const chosen = compiled;
+    const diagnostics = { ...chosen.diagnostics, refineCount, rankedBy: 'authored_direct', winningArchetype: 'authored_llm', candidatesConsidered: chosen.form ? 1 : 0 };
     return withDiagnostics ? { form: chosen.form, diagnostics } : chosen.form;
   }
 

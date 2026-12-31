@@ -10,7 +10,7 @@ import { COLORS, HOLLOW_SHAPES, MACROS, SHAPES, TALL_V2, canvasDims, compileForm
  * Format a plain-English compiler diagnostic report when a draft has collisions, roof ejections, dropped parts,
  * or sparse slab geometry. Returns empty string if the draft stood cleanly with real architectural structure.
  */
-export function describeDiagnostics(diagnostics, { kind = 'place', span = [1, 1], bridge = false } = {}) {
+export function describeDiagnostics(diagnostics, { bridge = false } = {}) {
   if (!diagnostics || !diagnostics.validJson) return 'Your shape JSON could not be parsed.';
   const lines = [];
   const roofed = (diagnostics.displaced || []).filter((d) => d.roofEjected);
@@ -34,65 +34,44 @@ export function describeDiagnostics(diagnostics, { kind = 'place', span = [1, 1]
   if (bridge && m && !m.hasPortal && m.hollowCount === 0) {
     lines.push('- This bridge has no hollow vault or archway passage underneath, so it blocks the river or street like a solid wall. Use the "bridge" macro or a "vault"/"arch" span.');
   }
-  const multiSpan = span[0] > 1 || span[1] > 1;
-  if (m && m.isMinimalSlab) {
-    lines.push(`- Only ${m.solidCount} ${m.solidCount === 1 ? 'part' : 'parts'} stood (mostly plain blocks): give this 3D build real architectural anatomy — a plinth or steps, columns or hollow walls (arch, vault, dome, courtyard, colonnade, pavilion, arcade, tier_tower), a roof/crown, and a glowing lantern or doorway/window accent.`);
-  } else if (m && (bridge || multiSpan) && m.solidCount < 8) {
-    lines.push(`- Only ${m.solidCount} ${m.solidCount === 1 ? 'part' : 'parts'} stood on a large ${span[0]}x${span[1]} footprint: add wings, pillars, parapets, stairs, or lanterns across the full canvas.`);
-  } else if (m && kind === 'object' && m.solidCount < 3 && (m.meshCount || 0) === 0) {
-    lines.push(`- Only ${m.solidCount} ${m.solidCount === 1 ? 'part' : 'parts'} stood: add a grounded base, body, and top/trim accent (at least 4-8 solids) so it reads clearly from every angle.`);
-  }
   return lines.join('\n');
 }
 
-/** Should the closed-loop architect run a refinement pass on this compiled draft? */
-export function needsArchitecturalRepair(diagnostics, { kind = 'place', span = [1, 1], bridge = false } = {}) {
+/** Should the closed-loop architect run a refinement pass on this compiled draft? Only for physical/parse issues. */
+export function needsArchitecturalRepair(diagnostics, { bridge = false } = {}) {
   if (!diagnostics?.validJson || !diagnostics.metrics) return true;
   const roofed = (diagnostics.displaced || []).filter((d) => d.roofEjected).length;
   if (roofed > 0 || (diagnostics.dropped || []).length > 0) return true;
   const m = diagnostics.metrics;
   if (bridge && !m.hasPortal && m.hollowCount === 0) return true;
-  const multiSpan = span[0] > 1 || span[1] > 1;
-  if (m.isMinimalSlab) return true;
-  if ((bridge || multiSpan) && m.solidCount < 8) return true;
-  if (kind === 'object' && m.solidCount < 3 && (m.meshCount || 0) === 0) return true;
   return false;
 }
 
 /**
- * Build the v2 architectural prompt (unlocking 0.25-step trim, hollow portals, multi-lot spans, and architectural macros).
- * Explicitly separates terse prose style from rich 3D spatial craftsmanship.
+ * Build the v2 architectural prompt (unlocking 0.25-step precision, hollow portals, multi-lot spans, and macros).
+ * Reports physical affordances neutrally without prescribing height, part count, or aesthetic style.
  */
 export function architectFormPrompt(title, what, { kind = 'place', span = [1, 1], before = null, priorDraft = null, diagnostics = null, models = [], made = false, bridge = false } = {}) {
   const dims = canvasDims({ span, fine: true, v2: true });
-  const multiSpan = dims.span[0] > 1 || dims.span[1] > 1;
-  const feedback = diagnostics ? describeDiagnostics(diagnostics, { kind, span: dims.span, bridge }) : '';
-  const targetGuidance = bridge
-    ? `Target complexity: 10 to 26 solids spanning the full ${dims.lotW}x${dims.lotD} crossing with a clear hollow vault/arch underneath, deck, parapets, and corner beacons.`
-    : multiSpan
-      ? `Target complexity: 14 to 30 solids filling the ${dims.lotW}x${dims.lotD} landmark canvas with stepped plinths, hollow portals/courtyards, upper tiers, and light accents.`
-      : kind === 'place'
-        ? `Target complexity: 8 to 18 solids (or 1-2 architectural macros plus trim/lanterns/stairs) across the ${dims.lotW}x${dims.lotD} lot.`
-        : `Target complexity: 5 to 12 solids giving a clear base, sculpted silhouette, and trim or glowing detail.`;
+  const feedback = diagnostics ? describeDiagnostics(diagnostics, { bridge }) : '';
   return [
     priorDraft ? `Refine the 3D design of "${title}" to fix the spatial issues below: ${what}` : `Design "${title}" in three dimensions: ${what}`,
     '',
-    'Your spoken words are short and plain, never your architecture: build real three-dimensional anatomy — a grounded plinth or foundation, walls/columns or hollow passages, vertical relief (roof, gable, dome, parapet, or upper tier), and contrasting trim, stairs, or glowing lanterns. Do not submit a bare 2-4 block slab.',
-    `Canvas size: ${dims.lotW} steps wide (x: 0..${dims.lotW}) by ${dims.lotD} steps deep (z: 0..${dims.lotD}), up to ${TALL_V2} steps tall (y: 0..${TALL_V2}). You may use quarter-step (0.25, 0.5, 0.75) precision for fine pillars, eaves, parapets and trim.`,
-    targetGuidance,
+    'Scale, height (anywhere from a low stone near the ground up to 48 steps tall), and how simple or intricate it is are yours to choose.',
+    `Canvas size: ${dims.lotW} steps wide (x: 0..${dims.lotW}) by ${dims.lotD} steps deep (z: 0..${dims.lotD}), up to ${TALL_V2} steps tall (y: 0..${TALL_V2}). 10 steps equals one lot width. You may use quarter-step (0.25, 0.5, 0.75) precision for fine edges and trim.`,
     bridge
       ? 'This is a bridge spanning across a street or stream: leave a clear vaulted passage underneath so water or walkers can pass through.'
       : kind === 'place'
-        ? 'This is a place someone can enter and walk through: give it a threshold, symmetry or courtyard space, and openings.'
-        : 'This is a landmark object or monument.',
-    `- Primitives: ${SHAPES.join(', ')}. Hollow primitives (${HOLLOW_SHAPES.join(', ')}) have true open interiors so stairs, lanterns, fountains or statues can stand inside or under them without colliding.`,
-    `- Architectural macros (compile automatically into balanced multi-part structures): ${MACROS.join(', ')} (plus column, lamp, window, door, bench, fence, tree, pine).`,
+        ? 'This is a place someone can walk onto or around.'
+        : 'This is an object in your place.',
+    `- Primitives: ${SHAPES.join(', ')}. Hollow primitives (${HOLLOW_SHAPES.join(', ')}) have true open interiors so other parts can stand inside or under them without colliding.`,
+    `- Optional macros (expand into multi-part structures): ${MACROS.join(', ')} (plus column, lamp, window, door, bench, fence, tree, pine).`,
     '- Symmetry & repetition patterns: "row", "ring" (around canvas center), "mirror" (left-right), or "grid" (with repeat and repeatZ).',
-    `- Colours: ${Object.keys(COLORS).join(', ')}. Use 2 to 4 contrasting materials (main wall, stone/slate trim, copper/wood roof, gold/ember lantern).`,
+    `- Colours: ${Object.keys(COLORS).join(', ')}.`,
     models.length ? `- Borrowable 3D models (shape: "model", model: name): ${models.join(', ')}.` : null,
-    made ? '- Custom sculpted mesh (shape: "made", describe: "..."): up to 4 per landmark.' : null,
+    made ? '- Custom sculpted mesh (shape: "made", describe: "..."): up to 4 per build.' : null,
     before ? `Existing standing parts:\n${JSON.stringify({ parts: before.parts })}` : null,
-    priorDraft && feedback ? `\nSpatial compiler report on your previous draft:\n${feedback}\nAdjust coordinates or use hollow primitives/macros so zero parts jump onto the roof and the build has articulated multi-tier form.` : null,
+    priorDraft && feedback ? `\nSpatial compiler report on your previous draft:\n${feedback}\nAdjust coordinates or use hollow primitives/macros so parts do not collide or get dropped.` : null,
     '\nReply with JSON: { "parts": [ ... ] }.',
   ]
     .filter(Boolean)
@@ -254,61 +233,20 @@ export function enrichAuthoredParts(parts = [], { span = [1, 1], bridge = false 
 }
 
 /**
- * Assemble a ranked candidate pool containing:
- *  - `authored_llm` (the creature's own draft, preserved verbatim),
- *  - `authored_enriched` (only when the creature's draft is a minimal slab or low-craft stub),
- *  - top context-matched parametric v2 architectural templates.
+ * Preserve the creature's own compiled draft verbatim (no synthetic template substitution or ghostwriting).
  */
-export function synthesizeCandidatePool(llmCompiled, briefOpts = {}, { k = 4, model = null, made = null } = {}) {
-  const span = briefOpts.span || [1, 1];
-  const bridge = Boolean(briefOpts.bridge);
-  const kind = briefOpts.kind || 'place';
-  const pool = [];
-  let nextIdx = 0;
-
-  if (llmCompiled?.form) {
-    pool.push({
-      candidateIdx: nextIdx++,
+export function synthesizeCandidatePool(llmCompiled) {
+  if (!llmCompiled?.form) return [];
+  return [
+    {
+      candidateIdx: 0,
       archetype: 'authored_llm',
       authored: true,
       rawParts: llmCompiled.form.parts,
       form: llmCompiled.form,
       diagnostics: llmCompiled.diagnostics,
-    });
-    const m = llmCompiled.diagnostics?.metrics;
-    const needsEnrich = !m || m.isMinimalSlab || (m.craftScore ?? 0) < 0.48 || (bridge && !m.hasPortal && m.hollowCount === 0);
-    if (needsEnrich) {
-      const enrichedRaw = enrichAuthoredParts(llmCompiled.form.parts, { span, bridge });
-      const enriched = compileForm({ parts: enrichedRaw, span, fine: true }, { span, fine: true, v2: true, model, made });
-      if (enriched.form) {
-        pool.push({
-          candidateIdx: nextIdx++,
-          archetype: 'authored_enriched',
-          authored: true,
-          rawParts: enrichedRaw,
-          form: enriched.form,
-          diagnostics: enriched.diagnostics,
-        });
-      }
-    }
-  }
-
-  const synth = generateArchitecturalCandidates({ title: briefOpts.title || '', what: briefOpts.what || '', span, bridge, seed: briefOpts.seed || 1 }, k);
-  for (const c of synth) {
-    if (
-      kind === 'object' &&
-      !bridge &&
-      span[0] === 1 &&
-      span[1] === 1 &&
-      llmCompiled?.form &&
-      !llmCompiled.diagnostics?.metrics?.isMinimalSlab &&
-      (llmCompiled.diagnostics?.metrics?.craftScore ?? 0) >= 0.48
-    ) {
-      break;
-    }
-    pool.push({ ...c, candidateIdx: nextIdx++, authored: false });
-  }
-  return pool;
+    },
+  ];
 }
 
 /**
