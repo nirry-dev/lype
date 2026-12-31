@@ -4,6 +4,14 @@
 
 export const PREFRONTAL_ACTIONS = ['rest', 'tend', 'build', 'draw', 'write', 'ask', 'errand'];
 
+/** Map any creature action kind into the 7-action world-model index space (0..6). */
+export function prefrontalActionId(actionKind) {
+  const kind = String(actionKind || '').trim();
+  if (kind === 'forage') return PREFRONTAL_ACTIONS.indexOf('ask');
+  const idx = PREFRONTAL_ACTIONS.indexOf(kind);
+  return idx >= 0 ? idx : 0;
+}
+
 /**
  * Deterministic 18-d normalized tabular feature vector aligned with the local world-model checkpoint schema:
  * [tempC/100, util/100, memUsedFrac, powerW/300, lonely, curious, calm, warm, restless,

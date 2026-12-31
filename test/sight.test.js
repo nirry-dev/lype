@@ -1,6 +1,7 @@
 // Its own place, seen: each night it may be shown a picture of what it made, from above, and it says what it sees
 // there; only its place, never the world outside, and only while it wants to be shown it.
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +10,7 @@ import { createBrain } from '../server/brain.js';
 import { loadConfig } from '../server/config.js';
 import { Life } from '../server/life.js';
 import * as mind from '../server/mind.js';
-import { profileFor } from '../server/sight.js';
+import { buildBrowserArgs, capture as capturePlace, profileFor } from '../server/sight.js';
 import { createStore } from '../server/store.js';
 import * as views from '../server/views.js';
 
@@ -193,4 +194,35 @@ test('city:false lives with 3D shapes receive nightly sight, horizon neighbor or
   });
   assert.match(think, /reaching up to 46 steps tall at "The Atmosphere Layer"/);
   assert.match(think, /"The Hull's Edge" \(38 steps tall; Edge\)/);
+});
+
+test('buildBrowserArgs prefers hardware WebGL and capture falls back automatically to SwiftShader', async () => {
+  const hwArgs = buildBrowserArgs({ profile: '/tmp/p', width: 1280, height: 860, software: false });
+  assert.ok(hwArgs.includes('--ignore-gpu-blocklist'));
+  assert.ok(hwArgs.includes('--enable-webgl'));
+  assert.ok(!hwArgs.includes('--use-angle=swiftshader'));
+  assert.ok(!hwArgs.includes('--enable-unsafe-swiftshader'));
+
+  const swArgs = buildBrowserArgs({ profile: '/tmp/p', width: 1280, height: 860, software: true });
+  assert.ok(swArgs.includes('--use-angle=swiftshader'));
+  assert.ok(swArgs.includes('--enable-unsafe-swiftshader'));
+  assert.ok(!swArgs.includes('--ignore-gpu-blocklist'));
+
+  const calls = [];
+  const fakeSpawn = (_exe, args) => {
+    calls.push(args);
+    const proc = new EventEmitter();
+    proc.exitCode = 1;
+    proc.pid = 0;
+    proc.kill = () => {};
+    setImmediate(() => proc.emit('exit', 1));
+    return proc;
+  };
+  await assert.rejects(
+    capturePlace({ url: 'http://127.0.0.1:9/#/place?still', browser: process.execPath, profile: join(root, 'fallback-prof'), timeoutMs: 2000, spawnImpl: fakeSpawn }),
+    /browser did not start/,
+  );
+  assert.equal(calls.length, 2, 'must try hardware first, then fall back to SwiftShader');
+  assert.ok(!calls[0].includes('--use-angle=swiftshader'), 'first attempt must be hardware WebGL');
+  assert.ok(calls[1].includes('--use-angle=swiftshader'), 'second attempt must fall back to SwiftShader');
 });

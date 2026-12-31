@@ -36,6 +36,11 @@ test('who has the card: it, the pal it shares the card with (by name), nobody, o
   at('unloaded', ['pal-model']);
   assert.deepEqual(await life.readCard(), { who: 'pal', name: 'Orea' });
   assert.deepEqual(life.status().card, { who: 'pal', name: 'Orea' });
+  // When the housemate's model shares the exact same ID as this life's `brain.eyes`, it must still count as the pal.
+  life.cfg.brain.eyes = 'pal-model';
+  at('unloaded', ['pal-model']);
+  assert.deepEqual(await life.readCard(), { who: 'pal', name: 'Orea' });
+  life.cfg.brain.eyes = '';
   at('unloaded', []);
   assert.deepEqual(await life.readCard(), { who: 'empty' });
   at('unloaded', ['a-strangers-model']);
@@ -43,6 +48,32 @@ test('who has the card: it, the pal it shares the card with (by name), nobody, o
   const known = life.publicState().pals.known[0];
   assert.equal(known.card, true);
   assert.equal(known.open, false);
+});
+
+test('courtesy and makeWaiting defer while a housemate is busy even when GPU util reads 0%', async () => {
+  const life = makeLife();
+  life.cfg.courtesy.enabled = true;
+  life.cfg.courtesy.household = ['pal-model'];
+  life.cfg.brain.eyes = 'pal-model';
+  life.brain.presence = async () => ({ reachable: true, known: true, ownState: 'unloaded', others: ['pal-model'] });
+  life.housemateFetch = async () => ({ ok: true, json: async () => ({ busy: true, phase: 'seeing', name: 'Orea' }) });
+
+  const check = await life.courtesy({ gpu: { util: 0 } }, false);
+  assert.equal(check.ok, false);
+  assert.equal(check.reason, 'busy');
+  assert.equal(check.housemate, true);
+  assert.match(check.text, /Orea was awake on the card/);
+
+  let unloaded = 0;
+  life.maker = { enabled: true, waiting: () => [{ id: 'm1', describe: 'a stone lantern' }] };
+  life.brain.loaded = async () => ['pal-model'];
+  life.brain.unload = async () => { unloaded++; };
+  await life.makeWaiting();
+  assert.equal(unloaded, 0, 'maker must not evict a busy housemate');
+
+  life.housemateFetch = async () => ({ ok: true, json: async () => ({ busy: false, phase: 'quiet', name: 'Orea' }) });
+  const free = await life.courtesy({ gpu: { util: 0 } }, false);
+  assert.equal(free.ok, true);
 });
 
 test('their letters as one thread, oldest first, with what each reader did next; a person’s words passed on are marked', async () => {

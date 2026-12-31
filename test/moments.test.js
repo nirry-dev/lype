@@ -114,6 +114,17 @@ test('on a card that holds one model, it takes the card back from its household 
   life.brain.presence = async () => ({ reachable: true, known: true, ownState: 'unloaded', others: ['siblings-model'] });
   await life.moments.one();
   assert.equal(asked.length, 0, 'its sibling has only just had the card');
+  // Even when `brain.eyes` shares the exact model ID of a household member, turn-taking still applies.
+  life.cfg.brain.eyes = 'siblings-model';
+  life.moments.heldSince = Date.now() - 1000;
+  await life.moments.one();
+  assert.equal(asked.length, 0, 'household model sharing brain.eyes ID must still wait its turn');
+  // When the housemate is actively busy mid-cycle/mid-night, wait even if turnMinutes elapsed.
+  life.activeHousemate = async () => ({ name: 'Orea', phase: 'seeing', card: 'siblings-model' });
+  life.moments.heldSince = Date.now() - 10 * 60000;
+  await life.moments.one();
+  assert.equal(asked.length, 0, 'must not steal card while housemate is actively busy');
+  life.activeHousemate = async () => null;
   life.moments.heldSince = Date.now() - 7 * 60000;
   assert.ok(await life.moments.one());
   assert.equal(asked.at(-1).kind, 'moment', 'its turn: it asks its own model, which takes the card');

@@ -53,6 +53,7 @@ const DEFAULTS = {
     browser: '',
     keep: 7, // how many nights' pictures it keeps
     critiqueBuilds: false, // opt-in post-build multi-view visual critique & refine pass
+    softwareOnly: false, // force CPU SwiftShader instead of trying hardware WebGL first
   },
   prefrontal: {
     // Opt-in local loopback intuition & spatial-ranking sidecar (disabled by default; graceful no-op when offline).

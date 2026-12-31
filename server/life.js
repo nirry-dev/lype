@@ -19,7 +19,7 @@ import * as mind from './mind.js';
 import { ruleReason, screenWithModel } from './moderation.js';
 import { PAL_MODES, fetchPalJson, palLimits, palUrlOk, readOutbox, verifyPalLetter } from './pals.js';
 import { compare, homeostaticMoodStep, measure, nightMoodRecovery } from './measure.js';
-import { PrefrontalClient, buildTabularFeatures, evaluatePrefrontalTrigger, formatPrefrontalIntuition } from './prefrontal.js';
+import { PrefrontalClient, buildTabularFeatures, evaluatePrefrontalTrigger, formatPrefrontalIntuition, prefrontalActionId } from './prefrontal.js';
 import { readSenses } from './senses.js';
 import { pad } from './store.js';
 import { CARD, addWish, answerWish, cardOf, coBuildMonument, emptyValleyWorld, emptyWorld, findThing, foundQuarter, inheritWorld, namedThing, photoWish, placeBridge, placeLandmark, placeNear, placeSharedPlaza, quarterSpot, recordFootstep, remembered, untoldAnswers, upgradeWorldToValley, weather } from './world.js';
@@ -203,12 +203,14 @@ export class Life extends EventEmitter {
     // a picture of its own place, for it to look at at night (server/sight.js); a mock mind is shown none unless a test
     // gives it one
     this.capture =
-      config.brain.backend === 'mock' ? null : () => capturePlace({ url: `http://127.0.0.1:${config.port}/?embed#/place?still`, browser: config.sight?.browser, profile: profileFor(store.dir) });
+      config.brain.backend === 'mock'
+        ? null
+        : () => capturePlace({ url: `http://127.0.0.1:${config.port}/?embed#/place?still`, browser: config.sight?.browser, profile: profileFor(store.dir), softwareOnly: Boolean(config.sight?.softwareOnly) });
     this.captureMulti =
       config.brain.backend === 'mock'
         ? null
         : (thingId, angles = ['iso_ne', 'front', 'above_close']) =>
-            captureMultiView({ baseUrl: `http://127.0.0.1:${config.port}/?embed`, thingId, angles, browser: config.sight?.browser, profile: profileFor(store.dir) });
+            captureMultiView({ baseUrl: `http://127.0.0.1:${config.port}/?embed`, thingId, angles, browser: config.sight?.browser, profile: profileFor(store.dir), softwareOnly: Boolean(config.sight?.softwareOnly) });
     this.prefrontal = new PrefrontalClient(config);
     this.recall = null; // everything it ever thought, read and forgot, for the present to call up (built when first needed)
     // what its memories mean, from a small model on the CPU: memories said differently can still be one (meaning.js)
@@ -974,6 +976,29 @@ export class Life extends EventEmitter {
 
   // ---------- waking ----------
 
+  /** Returns the active housemate if a sibling on this card is mid-cycle, mid-night, musing, or making. */
+  async activeHousemate(fetchImpl = this.housemateFetch || globalThis.fetch) {
+    for (const mate of this.housemates()) {
+      const url = String(mate.url || '').replace(/\/api\/outbox$/, '/api/state');
+      if (!url || url === mate.url || !palUrlOk(url)) continue;
+      try {
+        const res = await fetchImpl(url, { signal: AbortSignal.timeout(1500), headers: { accept: 'application/json' } });
+        if (!res.ok) continue;
+        const st = await res.json();
+        if (st?.busy || st?.musing || st?.phase === 'making') {
+          return {
+            name: this.state?.pals?.[mate.url]?.name || st?.name || 'its housemate',
+            phase: st?.phase || 'awake',
+            card: mate.card,
+          };
+        }
+      } catch {
+        // Offline or unreachable housemate never blocks or stalls this life.
+      }
+    }
+    return null;
+  }
+
   async courtesy(senses, force) {
     const p = await this.brain.presence();
     if (!p.reachable) return { ok: false, reason: 'unreachable', text: `It couldn't think: ${p.reason}.` };
@@ -982,6 +1007,10 @@ export class Life extends EventEmitter {
     const theirs = p.others.filter((m) => m !== this.cfg.brain.eyes && !(this.cfg.courtesy.household || []).includes(m));
     if (this.cfg.courtesy.dontSwapModels && theirs.length && !['loaded', 'loading'].includes(p.ownState)) {
       return { ok: false, reason: 'other-mind', text: `Another model (${theirs[0]}) had the card, so it waited instead of pushing it out.` };
+    }
+    const busyMate = await this.activeHousemate();
+    if (busyMate) {
+      return { ok: false, reason: 'busy', housemate: true, text: `${busyMate.name} was awake on the card, so it waited its turn.` };
     }
     if (senses.gpu && senses.gpu.util > this.cfg.courtesy.maxGpuBusy) {
       return { ok: false, reason: 'busy', text: `The card was ${senses.gpu.util}% busy with someone else's work, so it waited.` };
@@ -998,6 +1027,7 @@ export class Life extends EventEmitter {
     if (this.paused) return;
     const next = this.maker.enabled && this.brain.loaded && this.maker.waiting()[0];
     if (!next) return;
+    if (await this.activeHousemate()) return;
     const ours = new Set([this.cfg.brain.model, this.cfg.brain.eyes, ...(this.cfg.courtesy.household || [])].filter(Boolean));
     const onCard = await this.brain.loaded();
     if (onCard.some((m) => !ours.has(m))) return; // someone else's model: not now
@@ -1044,7 +1074,7 @@ export class Life extends EventEmitter {
       if (!check.ok) {
         this.recordWait(check);
         holdPhase = true;
-        retry = this.cfg.courtesy.retryMinutes * 60000;
+        retry = check.housemate ? Math.min(this.cfg.courtesy.retryMinutes * 60000, 90000) : this.cfg.courtesy.retryMinutes * 60000;
         return { ok: false, reason: check.text };
       }
       await this.screenLetters();
@@ -1185,8 +1215,8 @@ export class Life extends EventEmitter {
       if (!p.reachable) card = { who: 'unknown' };
       else if (p.ownState === 'loaded') card = { who: 'self' };
       else {
+        const mate = this.housemates().find((h) => p.others.includes(h.card));
         const others = p.others.filter((m) => m !== this.cfg.brain.eyes);
-        const mate = this.housemates().find((h) => others.includes(h.card));
         card = mate ? { who: 'pal', name: this.state.pals?.[mate.url]?.name || null } : others.length ? { who: 'other' } : { who: 'empty' };
       }
     } catch {
@@ -1550,6 +1580,13 @@ export class Life extends EventEmitter {
         cfg,
       });
       if (trigger.shouldFire) {
+        const semText = lastRec?.diary || lastRec?.monologue || '';
+        let embedding = [];
+        if (semText && this.meaning?.up) {
+          await this.meaning.ensure([semText], 'clustering');
+          const vec = this.meaning.get(semText, 'clustering');
+          if (vec?.length === 768) embedding = Array.from(vec);
+        }
         const tabular = buildTabularFeatures({
           senses,
           mood: s.mood,
@@ -1561,6 +1598,7 @@ export class Life extends EventEmitter {
           cycles: this.cycles,
         });
         const cue = await this.prefrontal.cue({
+          embedding,
           stateHash: `${s.id}-c${n}`,
           tabular,
           rutStreak: trigger.rutStreak,
@@ -2459,9 +2497,13 @@ export class Life extends EventEmitter {
     const to = s.cycle;
     const version = s.version + 1;
     const details = [];
+    const dayRecords = [];
     for (let n = from; n <= to; n++) {
       const c = this.store.read(`cycles/${pad(n)}.json`, null);
-      if (c) details.push({ n, what: whatText(cycleSummary(c)), diary: c.diary, letters: c.letters, measured: c.measured || null, feelings: c.feelings });
+      if (c) {
+        dayRecords.push(c);
+        details.push({ n, what: whatText(cycleSummary(c)), diary: c.diary, letters: c.letters, measured: c.measured || null, feelings: c.feelings });
+      }
     }
     const dayLetters = details.flatMap((d) => d.letters);
     this.live = { night: version, phase: 'dreaming', dream: '', body: '' };
@@ -2477,11 +2519,53 @@ export class Life extends EventEmitter {
       const aloud = striking(thoughtAloud, [...SHELVES.flatMap((k) => s.memory.shelves[k].map((x) => x.text)), ...s.memory.today.map((x) => x.text)]);
       for (const text of aloud) s.memory.today.push({ shelf: 'moments', text, weight: 0.35, cycle: s.cycle, about: '', because: [], aloud: true });
       // Optional nightly world-model salience & online continual adaptation (graceful no-op when disabled/offline)
-      if (this.prefrontal?.enabled && s.memory.today.length) {
+      if (this.prefrontal?.enabled && (s.memory.today.length || dayRecords.length >= 2)) {
+        const dayTexts = dayRecords.map((r) => r.diary || r.monologue || '');
+        const candTexts = s.memory.today.map((m) => m.text || '');
+        if (this.meaning?.up) {
+          const allTexts = [...dayTexts, ...candTexts].filter(Boolean);
+          if (allTexts.length) await this.meaning.ensure(allTexts, 'clustering');
+        }
+        const dayStates = dayRecords.map((r, i) => {
+          const vec = dayTexts[i] ? this.meaning.get(dayTexts[i], 'clustering') : null;
+          const tab = buildTabularFeatures({
+            senses: r.senses,
+            mood: r.moodAfter || r.moodBefore || s.mood,
+            measured: r.measured || null,
+            lettersCount: r.letters?.length || 0,
+            momentsCount: r.moments?.length || 0,
+            recalledCount: r.recalled?.length || 0,
+            hasWork: Boolean(r.work),
+            cycles: this.cycles.filter((x) => x.n <= r.n),
+          });
+          return { vec, tab };
+        });
+        const dayTransitions = [];
+        for (let i = 0; i < dayRecords.length - 1; i++) {
+          if (dayStates[i].vec?.length === 768 && dayStates[i + 1].vec?.length === 768) {
+            dayTransitions.push({
+              emb_t: Array.from(dayStates[i].vec),
+              tab_t: dayStates[i].tab,
+              action_id: prefrontalActionId(dayRecords[i].action?.kind),
+              emb_t1: Array.from(dayStates[i + 1].vec),
+              tab_t1: dayStates[i + 1].tab,
+            });
+          }
+        }
+        const memoryCandidates = s.memory.today.map((m, idx) => {
+          const v = m.text ? this.meaning.get(m.text, 'clustering') : null;
+          return {
+            id: `t${idx}`,
+            base_weight: m.weight,
+            text_hash: sha256(m.text).slice(0, 16),
+            ...(v?.length === 768 ? { embedding_f32: Array.from(v) } : {}),
+          };
+        });
         const nightCue = await this.prefrontal.nightUpdate({
           wmVersion: s.version,
-          memoryCandidates: s.memory.today.map((m, idx) => ({ id: `t${idx}`, base_weight: m.weight, text_hash: sha256(m.text).slice(0, 16) })),
-          onlineUpdate: false,
+          dayTransitions,
+          memoryCandidates,
+          onlineUpdate: this.cfg.prefrontal?.nightUpdate !== false,
         });
         if (nightCue?.salience) {
           s.memory.today.forEach((m, idx) => {

@@ -64,36 +64,29 @@ export function profileFor(dataDir) {
   return join(ROOT, '.cache', 'sight', id);
 }
 
-/**
- * A picture of the page at `url`, as a JPEG, once the page says it is drawn (data-still="ready" on its root).
- * Throws when there is no browser, the page never gets there, or anything else goes wrong: then it simply doesn't look.
- * @param {{ url: string, browser?: string, profile: string, width?: number, height?: number, timeoutMs?: number }} o
- */
-export async function capture({ url, browser = '', profile, width = 1280, height = 860, timeoutMs = 180000 }) {
-  const exe = findBrowser(browser);
-  if (!exe) throw new Error('there is no browser to draw its place with');
+/** Build headless Chromium CLI flags for either hardware WebGL or CPU SwiftShader fallback. */
+export function buildBrowserArgs({ profile, width = 1280, height = 860, software = false }) {
+  return [
+    '--headless=new',
+    `--user-data-dir=${profile}`,
+    '--remote-debugging-port=0',
+    '--remote-allow-origins=*',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-extensions',
+    '--disable-sync',
+    '--mute-audio',
+    ...(software ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--ignore-gpu-blocklist', '--enable-webgl']),
+    `--window-size=${width},${height}`,
+    'about:blank',
+  ];
+}
+
+async function captureOnce({ exe, url, profile, width = 1280, height = 860, timeoutMs = 180000, software = false, spawnImpl = spawn }) {
   mkdirSync(profile, { recursive: true });
   const portFile = join(profile, 'DevToolsActivePort');
   rmSync(portFile, { force: true });
-  const proc = spawn(
-    exe,
-    [
-      '--headless=new',
-      `--user-data-dir=${profile}`,
-      '--remote-debugging-port=0',
-      '--remote-allow-origins=*',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-extensions',
-      '--disable-sync',
-      '--mute-audio',
-      '--use-angle=swiftshader',
-      '--enable-unsafe-swiftshader',
-      `--window-size=${width},${height}`,
-      'about:blank',
-    ],
-    { stdio: 'ignore', windowsHide: true },
-  );
+  const proc = spawnImpl(exe, buildBrowserArgs({ profile, width, height, software }), { stdio: 'ignore', windowsHide: true });
   activeProcs.add(proc);
   const until = Date.now() + timeoutMs;
   let ws = null;
@@ -162,8 +155,27 @@ export async function capture({ url, browser = '', profile, width = 1280, height
   }
 }
 
+/**
+ * A picture of the page at `url`, as a JPEG, once the page says it is drawn (data-still="ready" on its root).
+ * Tries hardware WebGL first (fast, low CPU), falling back automatically to CPU SwiftShader when unavailable.
+ * Throws when there is no browser, the page never gets there, or anything else goes wrong: then it simply doesn't look.
+ * @param {{ url: string, browser?: string, profile: string, width?: number, height?: number, timeoutMs?: number, softwareOnly?: boolean, spawnImpl?: typeof spawn }} o
+ */
+export async function capture({ url, browser = '', profile, width = 1280, height = 860, timeoutMs = 180000, softwareOnly = false, spawnImpl = spawn }) {
+  const exe = findBrowser(browser);
+  if (!exe) throw new Error('there is no browser to draw its place with');
+  if (softwareOnly) return captureOnce({ exe, url, profile, width, height, timeoutMs, software: true, spawnImpl });
+  const started = Date.now();
+  try {
+    return await captureOnce({ exe, url, profile, width, height, timeoutMs: Math.min(timeoutMs, 45000), software: false, spawnImpl });
+  } catch {
+    const remaining = Math.max(15000, timeoutMs - (Date.now() - started));
+    return captureOnce({ exe, url, profile, width, height, timeoutMs: remaining, software: true, spawnImpl });
+  }
+}
+
 /** Capture multiple posed camera views of a newly built or reshaped structure for multi-angle visual inspection. */
-export async function captureMultiView({ baseUrl, thingId = null, angles = ['iso_ne', 'front', 'above_close'], browser = '', profile, width = 896, height = 672, timeoutMs = 180000 }) {
+export async function captureMultiView({ baseUrl, thingId = null, angles = ['iso_ne', 'front', 'above_close'], browser = '', profile, width = 896, height = 672, timeoutMs = 180000, softwareOnly = false }) {
   const shots = {};
   for (const angle of angles) {
     shots[angle] = await capture({
@@ -173,6 +185,7 @@ export async function captureMultiView({ baseUrl, thingId = null, angles = ['iso
       width,
       height,
       timeoutMs,
+      softwareOnly,
     });
   }
   return shots;

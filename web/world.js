@@ -272,10 +272,12 @@ function groundTexture(world, margin) {
       tg.fillRect(px0 - px * 0.55, py0 - px * 0.55, px * 1.1, px * 1.1);
     }
   }
+  const [rawMask, rmg] = canvas2d(c.width, c.height);
+  rmg.fillStyle = '#fff';
+  for (const t of tiles) rmg.fillRect(...at(t.x, t.y), px, px);
   const [mask, mg] = canvas2d(c.width, c.height);
   mg.filter = 'blur(7px)';
-  mg.fillStyle = '#fff';
-  for (const t of tiles) mg.fillRect(...at(t.x, t.y), px, px);
+  mg.drawImage(rawMask, 0, 0);
   tg.globalCompositeOperation = 'destination-in';
   tg.drawImage(mask, 0, 0);
   g.drawImage(town, 0, 0);
